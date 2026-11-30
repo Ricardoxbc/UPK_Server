@@ -350,7 +350,11 @@ async function authorizeComponents(c: Context, clientId: string, machine: string
   }
   if (track) {
     await clients().updateOne({ clientId },
-      { $set: { 'syncService.lastContact': { machine: machine || '?', ip: clientIp(c), at: new Date() } } })
+      { $set: { 'syncService.lastContact': {
+        source: c.req.query('source') === 'service' ? 'service' : 'launcher',
+        serviceVersion: text(c.req.query('serviceVersion'), 40) || undefined,
+        machine: machine || '?', ip: clientIp(c), at: new Date(),
+      } } })
   }
   return { client: (await clients().findOne({ clientId }))! }
 }
@@ -373,7 +377,7 @@ publicRoutes.get('/components/downloads/:packageId', async (c) => {
   const auth = await authorizeComponents(c, clientId, '')
   if ('error' in auth) return auth.error
   const id = parseObjectId(c.req.param('packageId'))
-  const pkg = id && auth.client.active && syncSettings(auth.client).enabled
+  const pkg = id && auth.client.active && syncSettings(auth.client).installed
     ? await componentPackages().findOne({ _id: id })
     : null
   if (!pkg) return c.json({ error: 'Paquete no disponible para este cliente' }, 404)

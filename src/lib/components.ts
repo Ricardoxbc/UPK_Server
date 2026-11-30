@@ -61,14 +61,37 @@ export async function registerComponentPackage(upload: JarUpload, username: stri
 
 export function emptySyncSettings(): SyncServiceSettings {
   return {
-    enabled: false, packageId: null, env: {}, keyHash: null, boundMachine: null, boundAt: null, status: null,
+    enabled: false, installed: false, packageId: null, env: {}, keyHash: null, boundMachine: null, boundAt: null, status: null,
     resetId: null, resetRequestedAt: null, resetDoneAt: null, lastContact: null, lastRejected: null,
   }
 }
 
 export function syncSettings(client: Client): SyncServiceSettings {
-  return { ...emptySyncSettings(), ...(client.syncService ?? {}) }
+  const s = { ...emptySyncSettings(), ...(client.syncService ?? {}) }
+  // Antes de separar desactivar/desinstalar: activado = instalado
+  if (typeof client.syncService?.installed !== 'boolean') s.installed = s.enabled
+  if (s.enabled) s.installed = true
+  return s
 }
+
+export type SyncMode = 'active' | 'disabled' | 'uninstalled'
+export const SYNC_MODES: SyncMode[] = ['active', 'disabled', 'uninstalled']
+export const SYNC_MODE_LABEL: Record<SyncMode, string> = {
+  active: 'Activo',
+  disabled: 'Desactivado',
+  uninstalled: 'Desinstalado',
+}
+
+/** Activo: sincroniza. Desactivado: instalado y atento al panel, sin credenciales. Desinstalado: se quita. */
+export function syncMode(s: SyncServiceSettings): SyncMode {
+  return s.enabled ? 'active' : s.installed ? 'disabled' : 'uninstalled'
+}
+
+/** Cada cuánto consulta el servicio instalado (1.4.0+) el estado deseado. */
+export const SERVICE_POLL_SECONDS = 60
+
+/** Variables que se quitan al desactivar: credenciales y destinos externos. */
+const SECRET_ENV_KEYS: SyncEnvKey[] = ['UPK_MONGODB_URI', 'UPK_WEBHOOK_URL']
 
 /** Paquete que debe tener instalado el cliente: el elegido en el panel o el más reciente. */
 export async function targetPackage(settings: SyncServiceSettings): Promise<ComponentPackage | null> {
@@ -133,18 +156,28 @@ export function cleanSyncEnv(input: Record<string, unknown>): Partial<Record<Syn
 export interface ComponentsResponse {
   clientId: string
   /**
+   * Huella del estado deseado. El Launcher la guarda tras aplicarlo; el servicio instalado consulta cada
+   * pollSeconds y, si cambió, ejecuta `Launcher.jar --componentes` para aplicarlo sin esperar un inicio.
+   */
+  revision: string
+  pollSeconds: number
+  /**
    * Órdenes de edición de UPK Web: el Launcher (modo servidor) activa o desactiva el procesador de la app
    * (preferencias _web_comandos_, _mongo_uri_, _mongo_db_). Solo con acceso web y la base configurada.
    */
   webCommands: { enabled: boolean; mongoUri?: string; mongoDb?: string }
   syncService: {
+    /** Instalado (nombre de siempre: los Launcher anteriores instalan o desinstalan según este campo). */
     enabled: boolean
+    installed: boolean
+    /** Sincronizando. false con installed = desactivado: env sin credenciales y UPK_SYNC_ACTIVE=false. */
+    active: boolean
     version?: string
     downloadUrl?: string
     sha256?: string
     signature?: string
     size?: number
-    env?: Partial<Record<SyncEnvKey, string>>
+    env?: Record<string, string>
     /** Motivo por el que no se instala aunque esté activado (p. ej. no hay paquete subido). */
     message?: string
     /** Reinicio pendiente: el Launcher borra sync_state.db una vez por cada resetId distinto. */
@@ -165,25 +198,54 @@ export async function computeComponents(
   downloadUrl: (p: ComponentPackage) => string,
 ): Promise<ComponentsResponse> {
   const settings = syncSettings(client)
-  const base = { clientId: client.clientId, webCommands: webCommandsFor(client, settings) }
-  if (!client.active || !settings.enabled) return { ...base, syncService: { enabled: false } }
+  const webCommands = webCommandsFor(client, settings)
+  const mode: SyncMode = client.active ? syncMode(settings) : 'uninstalled'
+  const done = (syncService: ComponentsResponse['syncService']): ComponentsResponse => {
+    // La URL de descarga no entra en la huella (lleva parámetros que no son parte del estado)
+    const { downloadUrl: _url, ...stable } = syncService
+    const revision = createHash('sha256').update(stableJson({ webCommands, syncService: stable })).digest('hex').slice(0, 32)
+    return { clientId: client.clientId, revision, pollSeconds: SERVICE_POLL_SECONDS, webCommands, syncService }
+  }
+  if (mode === 'uninstalled') return done({ enabled: false, installed: false, active: false })
+  const active = mode === 'active'
   const pkg = await targetPackage(settings)
-  const reset = settings.resetId ? { resetId: settings.resetId } : {}
+  // El reinicio del estado solo tiene sentido sincronizando
+  const reset = settings.resetId && active ? { resetId: settings.resetId } : {}
   if (!pkg) {
-    // Activado pero sin paquete: el Launcher no toca lo instalado (no desinstala por error)
-    return { ...base, syncService: { enabled: true, message: 'No hay paquete del servicio de sincronización subido', ...reset } }
+    // Sin paquete: el Launcher no toca lo instalado (no desinstala por error)
+    return done({ enabled: true, installed: true, active, message: 'No hay paquete del servicio de sincronización subido', ...reset })
   }
-  return {
-    ...base,
-    syncService: {
-      enabled: true,
-      version: pkg.number,
-      downloadUrl: downloadUrl(pkg),
-      sha256: pkg.sha256,
-      signature: pkg.signature,
-      size: pkg.size,
-      env: settings.env,
-      ...reset,
-    },
+  return done({
+    enabled: true,
+    installed: true,
+    active,
+    version: pkg.number,
+    downloadUrl: downloadUrl(pkg),
+    sha256: pkg.sha256,
+    signature: pkg.signature,
+    size: pkg.size,
+    env: active ? { ...settings.env } : disabledEnv(settings.env),
+    ...reset,
+  })
+}
+
+/** Desactivado: sin URI de MongoDB ni webhook, y la orden explícita de no sincronizar. */
+function disabledEnv(env: Partial<Record<SyncEnvKey, string>>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (v && !SECRET_ENV_KEYS.includes(k as SyncEnvKey)) out[k] = v
   }
+  out.UPK_SYNC_ACTIVE = 'false'
+  return out
+}
+
+/** JSON con las claves ordenadas: la misma configuración da siempre la misma huella. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort()
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${stableJson((value as Record<string, unknown>)[k])}`).join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
 }

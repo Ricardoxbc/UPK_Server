@@ -145,7 +145,13 @@ export type ComponentState = (typeof COMPONENT_STATES)[number]
  * reportado por el Launcher. Solo lo aplica el Launcher en modo servidor que esté vinculado.
  */
 export interface SyncServiceSettings {
+  /**
+   * Sincronización activa (con las credenciales de MongoDB). false con installed=true = desactivado: el
+   * servicio sigue instalado y atento al panel, pero sin credenciales ni sincronización.
+   */
   enabled: boolean
+  /** Servicio instalado en el equipo servidor. false = el Launcher lo desinstala. */
+  installed: boolean
   /** Paquete a instalar; null = el más reciente subido. */
   packageId: ObjectId | null
   env: Partial<Record<SyncEnvKey, string>>
@@ -168,6 +174,9 @@ export interface SyncServiceSettings {
 }
 
 export interface SyncContact {
+  /** Quién consultó: el Launcher al abrir el sistema o el propio servicio (1.4.0+, cada minuto). */
+  source?: 'launcher' | 'service'
+  serviceVersion?: string
   machine: string
   ip: string | null
   at: Date

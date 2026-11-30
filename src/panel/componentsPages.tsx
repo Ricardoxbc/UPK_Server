@@ -4,7 +4,10 @@ import { ObjectId } from 'mongodb'
 import {
   audit, clients, componentPackages, componentReports, SYNC_ENV_KEYS, type ComponentState,
 } from '../lib/db.js'
-import { cleanSyncEnv, registerComponentPackage, syncSettings, targetPackage } from '../lib/components.js'
+import {
+  SERVICE_POLL_SECONDS, cleanSyncEnv, registerComponentPackage, SYNC_MODE_LABEL, SYNC_MODES, syncMode, syncSettings, targetPackage,
+  type SyncMode,
+} from '../lib/components.js'
 import type { SyncServiceSettings } from '../lib/db.js'
 import { ValidationError } from '../lib/releases.js'
 import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadError } from '../lib/storage.js'
@@ -64,14 +67,14 @@ componentsPages.get('/', async (c) => {
             return (
               <tr>
                 <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div></td>
-                <td>{s.enabled ? <span>activado <span class="muted">({wanted ?? 'sin paquete'}{s.packageId ? '' : ', la más reciente'})</span></span>
-                  : <span class="muted">desactivado</span>}</td>
+                <td>{s.enabled ? <span>activo <span class="muted">({wanted ?? 'sin paquete'}{s.packageId ? '' : ', la más reciente'})</span></span>
+                  : <span class="muted">{s.installed ? 'desactivado (instalado)' : 'desinstalado'}</span>}</td>
                 <td><StateTag state={s.status?.state} /> {s.status?.version}
                   {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
                   <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div></td>
                 <td>{s.boundMachine ?? <span class="muted">—</span>}
                   {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
-                  {s.lastContact && <div class="muted">consultó {formatDate(s.lastContact.at)}</div>}</td>
+                  {s.lastContact && <div class="muted">{s.lastContact.source === 'service' ? 'servicio' : 'Launcher'}: {formatDate(s.lastContact.at)}</div>}</td>
                 <td><a href={`/panel/components/clients/${encodeURIComponent(cl.clientId)}`}>Configurar</a></td>
               </tr>
             )
@@ -157,16 +160,10 @@ componentsPages.get('/clients/:clientId', async (c) => {
   const target = await targetPackage(s)
   const history = await componentReports().find({ clientId }).sort({ createdAt: -1 }).limit(20).toArray()
   const base = `/panel/components/clients/${encodeURIComponent(clientId)}`
-  // Comando para crear un usuario de Mongo limitado a la base de este cliente
-  const mongoDb = s.env.UPK_MONGODB_DB || clientId
+  const mode = syncMode(s)
+  // Usuario de Mongo limitado a la base de este cliente: el script y la URI los arma panel.js en el
+  // navegador con la base, la URI y la contraseña del formulario (la contraseña no se envía ni se guarda)
   const mongoUser = `upk_${clientId}`.replace(/[^A-Za-z0-9_-]/g, '_')
-  const mongoPass = randomBytes(18).toString('base64url')
-  const mongoUserScript = `use ${mongoDb}
-db.createUser({
-  user: "${mongoUser}",
-  pwd: "${mongoPass}",
-  roles: [{ role: "readWrite", db: "${mongoDb}" }]
-})`
   return c.html(
     <Layout title={`Sincronización · ${clientId}`} username={c.get('username')} active="/panel/components" ok={query(c, 'ok')} error={query(c, 'error')}>
       <p><a href="/panel/components">← Sincronización</a></p>
@@ -175,8 +172,15 @@ db.createUser({
 
       <form class="grid box" method="post" action={base}>
         <label>Servicio</label>
-        <label style="padding-top:6px;color:inherit"><input type="checkbox" name="enabled" checked={s.enabled} /> Instalado y en ejecución
-          <div class="muted">Desmarcar = el Launcher lo desinstala en su próximo inicio.</div></label>
+        <div>
+          <select name="mode">
+            {SYNC_MODES.map((m) => <option value={m} selected={m === mode}>{SYNC_MODE_LABEL[m]}</option>)}
+          </select>
+          <div class="muted"><b>Activo</b>: instalado y sincronizando. <b>Desactivado</b>: sigue instalado y atento al panel,
+            pero se le quitan la URI de MongoDB y el webhook y no sincroniza. <b>Desinstalado</b>: se detiene y se borra.
+            El servicio 1.4.0+ aplica los cambios en ~{SERVICE_POLL_SECONDS} s; si no está en línea (o está desinstalado),
+            en el próximo inicio del sistema en el equipo servidor.</div>
+        </div>
         <label>Versión</label>
         <select name="packageId">
           <option value="">La más reciente{packages[0] ? ` (hoy ${packages[0].number})` : ''}</option>
@@ -190,6 +194,19 @@ db.createUser({
                 style="width:100%" {...(key === 'SYNC_CRON' ? { 'data-cron': '' } : {})} />
               {key === 'SYNC_CRON' && <div class="muted" data-cron-text></div>}
             </div>
+            {key === 'UPK_MONGODB_DB' && (
+              <>
+                <label>Contraseña del usuario de MongoDB</label>
+                <div>
+                  <div class="actions">
+                    <input id="mongo-pass" autocomplete="off" spellcheck={false} style="flex:1" placeholder="Solo para armar el script y la URI de abajo" />
+                    <button type="button" id="mongo-pass-gen">Generar</button>
+                  </div>
+                  <div class="muted">No se envía ni se guarda: sirve para el script de <code>mongosh</code> y la URI resultante.
+                    Si la URI ya es de <code>{mongoUser}</code>, se toma de ahí.</div>
+                </div>
+              </>
+            )}
           </>
         ))}
         <span></span>
@@ -197,8 +214,10 @@ db.createUser({
           Estos valores se escriben en el <code>.env</code> del servicio y tienen prioridad sobre el registro.</div>
         <span></span><div><button class="primary">Guardar</button></div>
       </form>
-      {s.enabled && !target && <div class="msg err">Activado, pero no hay paquetes subidos: no se instalará nada.</div>}
+      {s.installed && !target && <div class="msg err">No hay paquetes subidos: no se instalará nada.</div>}
       {s.enabled && !s.env.UPK_MONGODB_URI && <div class="msg err">Falta la URI de MongoDB: el servicio usará la del registro o .env del equipo, si existe.</div>}
+      {mode === 'disabled' && <div class="msg warn">Desactivado: el equipo no recibe la URI de MongoDB ni el webhook (siguen guardados aquí)
+        y el servicio no sincroniza. Vuelva a <b>Activo</b> para reanudar.</div>}
 
       <h2>Webhook</h2>
       <div class="box actions" style="justify-content:space-between">
@@ -209,13 +228,20 @@ db.createUser({
       </div>
 
       <h2>Usuario de MongoDB para este cliente</h2>
-      <p class="muted">Un usuario que solo puede leer y escribir la base <b>{mongoDb}</b>: si alguien saca la URI del equipo
-        del cliente, no ve los datos de los demás. Ejecútelo en <code>mongosh</code> conectado como administrador y use ese
-        usuario en la URI de arriba. La clave se genera al abrir esta página. En MongoDB Atlas: <i>Database Access → Add New
-        Database User</i>, rol <code>readWrite</code> sobre <code>{mongoDb}</code>.</p>
-      <pre class="box" style="user-select:all;white-space:pre-wrap">{mongoUserScript}</pre>
-      <p class="muted">URI resultante (cambie <code>HOST</code> por el de su servidor de MongoDB):</p>
-      <pre class="box" style="user-select:all;white-space:pre-wrap">{`mongodb://${mongoUser}:${mongoPass}@HOST/${mongoDb}?authSource=${mongoDb}`}</pre>
+      <p class="muted">Un usuario que solo puede leer y escribir la base del cliente: si alguien saca la URI del equipo
+        del cliente, no ve los datos de los demás. Ejecútelo en <code>mongosh</code> conectado como administrador y use la
+        URI resultante en el formulario. Se actualiza al cambiar la base, la URI o la contraseña de arriba. En MongoDB Atlas:
+        <i>Database Access → Add New Database User</i>, rol <code>readWrite</code> sobre la base.</p>
+      <div data-mongo-helper data-user={mongoUser} data-default-db={clientId}>
+        <div class="actions" style="justify-content:flex-end"><button type="button" data-copy="#mongo-script">Copiar script</button></div>
+        <pre class="box" id="mongo-script" style="user-select:all;white-space:pre-wrap"></pre>
+        <p class="muted">URI resultante (toma el host de la URI de arriba; si no hay, <code>HOST</code>):</p>
+        <div class="actions" style="justify-content:flex-end">
+          <button type="button" data-copy="#mongo-uri">Copiar URI</button>
+          <button type="button" id="mongo-uri-use">Usar en el formulario</button>
+        </div>
+        <pre class="box" id="mongo-uri" style="user-select:all;white-space:pre-wrap"></pre>
+      </div>
 
       <h2>Equipo vinculado</h2>
       <div class="box actions" style="justify-content:space-between">
@@ -228,9 +254,10 @@ db.createUser({
           </form>
         )}
       </div>
-      {s.lastContact && <p class="muted">Última consulta del Launcher vinculado: <b>{formatDate(s.lastContact.at)}</b>
-        desde {s.lastContact.machine}{s.lastContact.ip ? ` (${s.lastContact.ip})` : ''}. El estado de abajo solo cambia cuando
-        el Launcher aplica algo; si esta fecha no avanza, el Launcher en modo servidor no está llegando.</p>}
+      {s.lastContact && <p class="muted">Última consulta del equipo vinculado: <b>{formatDate(s.lastContact.at)}</b>
+        {s.lastContact.source === 'service' ? ` por el servicio ${s.lastContact.serviceVersion ?? ''} (consulta cada minuto)` : ' por el Launcher'}
+        {' '}desde {s.lastContact.machine}{s.lastContact.ip ? ` (${s.lastContact.ip})` : ''}. El estado de abajo solo cambia cuando
+        se aplica algo; si esta fecha no avanza, ni el servicio ni el Launcher en modo servidor están llegando.</p>}
       {!s.lastContact && s.keyHash && <p class="muted">El Launcher vinculado aún no consultó desde que se registran las consultas.</p>}
       {rejectedAfterBind(s) && s.lastRejected && <div class="msg err">Rechazado: <b>{s.lastRejected.machine}</b>
         {s.lastRejected.ip ? ` (${s.lastRejected.ip})` : ''} consultó {formatDate(s.lastRejected.at)} con otra clave. Si ese es el
@@ -243,7 +270,7 @@ db.createUser({
       <div class="box actions" style="justify-content:space-between">
         <div>{s.resetId
           ? <span><span class="tag mandatory">reinicio pendiente</span> <span class="muted">pedido {formatDate(s.resetRequestedAt)}.
-              Se aplicará en el próximo inicio del sistema en el equipo servidor.</span></span>
+              Se aplica en ~1 minuto si el servicio (1.4.0+) está en línea; si no, en el próximo inicio del sistema.</span></span>
           : <span class="muted">{s.resetDoneAt ? `Último reinicio aplicado: ${formatDate(s.resetDoneAt)}` : 'Sin reinicios.'}</span>}</div>
         {s.resetId
           ? (
@@ -291,16 +318,25 @@ componentsPages.post('/clients/:clientId', async (c) => {
       return redirectWith(c, base, 'error', 'Paquete no encontrado')
     }
   }
-  const s = syncSettings(cl)
-  const enabled = form.enabled === 'on'
+  const mode = SYNC_MODES.includes(String(form.mode) as SyncMode) ? String(form.mode) as SyncMode : 'uninstalled'
   const env = cleanSyncEnv(form as Record<string, unknown>)
-  await clients().updateOne({ clientId }, { $set: { syncService: { ...s, enabled, packageId, env } } })
+  await clients().updateOne({ clientId }, {
+    $set: {
+      'syncService.enabled': mode === 'active',
+      'syncService.installed': mode !== 'uninstalled',
+      'syncService.packageId': packageId,
+      'syncService.env': env,
+    },
+  })
   // La auditoría nunca guarda la URI (lleva credenciales)
   await audit(c.get('username'), 'component.configure',
-    `${clientId}: ${enabled ? 'activado' : 'desactivado'}, versión ${packageId ? String(packageId) : 'más reciente'}`)
-  return redirectWith(c, base, 'ok', enabled
-    ? 'Guardado. El Launcher del equipo servidor lo instalará o actualizará en su próximo inicio.'
-    : 'Guardado. El Launcher del equipo servidor lo desinstalará en su próximo inicio.')
+    `${clientId}: ${SYNC_MODE_LABEL[mode].toLowerCase()}, versión ${packageId ? String(packageId) : 'más reciente'}`)
+  const when = 'Si el servicio (1.4.0+) está en línea se aplica en ~1 minuto; si no, en el próximo inicio del sistema en el equipo servidor.'
+  return redirectWith(c, base, 'ok', {
+    active: `Guardado: activo. ${when}`,
+    disabled: `Guardado: desactivado (sin credenciales, sigue instalado). ${when}`,
+    uninstalled: 'Guardado: desinstalado. El servicio se detiene y se borra en ~1 minuto si está en línea; si no, en el próximo inicio del sistema.',
+  }[mode])
 })
 
 /** Prueba del webhook guardado: mismo formato que envía el servicio, con event "test". */
@@ -350,10 +386,10 @@ componentsPages.post('/clients/:clientId/reset', async (c) => {
   // Se guarda el objeto completo: el cliente puede no tener syncService todavía
   const s = syncSettings(cl)
   await clients().updateOne({ clientId },
-    { $set: { syncService: { ...s, resetId: randomBytes(8).toString('hex'), resetRequestedAt: new Date() } } })
+    { $set: { 'syncService.resetId': randomBytes(8).toString('hex'), 'syncService.resetRequestedAt': new Date() } })
   await audit(c.get('username'), 'component.reset', clientId)
   return redirectWith(c, base, 'ok', s.enabled
-    ? 'Reinicio pedido. Se aplicará en el próximo inicio del sistema en el equipo servidor.'
+    ? 'Reinicio pedido. Se aplica en ~1 minuto si el servicio (1.4.0+) está en línea; si no, en el próximo inicio del sistema.'
     : 'Reinicio pedido, pero el servicio está desactivado: se aplicará cuando lo active.')
 })
 

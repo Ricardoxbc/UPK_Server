@@ -115,8 +115,8 @@ export function Layout(props: {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>{props.title} · UPK Server</title>
-        <link rel="stylesheet" href="/panel/style.css?v=2" />
-        <script src="/panel/panel.js?v=2" defer></script>
+        <link rel="stylesheet" href="/panel/style.css?v=3" />
+        <script src="/panel/panel.js?v=4" defer></script>
       </head>
       <body>
         {props.username ? (
@@ -326,6 +326,49 @@ document.querySelectorAll('form').forEach(function (form) {
     setTimeout(function () { b.forEach(function (x) { x.disabled = true; x.setAttribute('aria-busy', 'true'); }); }, 0);
   });
 });
+// Usuario de MongoDB del cliente (Sincronización → Configurar): el script y la URI se arman aquí con la
+// base, la URI y la contraseña del formulario. La contraseña no tiene name: no se envía ni se guarda.
+(function () {
+  var box = document.querySelector('[data-mongo-helper]');
+  var uriIn = document.querySelector('input[name=UPK_MONGODB_URI]');
+  var dbIn = document.querySelector('input[name=UPK_MONGODB_DB]');
+  var passIn = document.getElementById('mongo-pass');
+  if (!box || !uriIn || !dbIn || !passIn) return;
+  var user = box.getAttribute('data-user');
+  var scriptOut = document.getElementById('mongo-script');
+  var uriOut = document.getElementById('mongo-uri');
+  var useBtn = document.getElementById('mongo-uri-use');
+  function dec(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+  function parse(uri) {
+    var m = /^(mongodb(?:\\+srv)?):\\/\\/(?:([^:@\\/]*)(?::([^@\\/]*))?@)?([^\\/?]+)/.exec(uri.trim());
+    return m ? { scheme: m[1], user: m[2] ? dec(m[2]) : '', pass: m[3] ? dec(m[3]) : '', host: m[4] } : null;
+  }
+  var first = parse(uriIn.value);
+  if (first && first.user === user && first.pass) passIn.value = first.pass;
+  function refresh() {
+    var db = dbIn.value.trim() || box.getAttribute('data-default-db');
+    var pass = passIn.value;
+    var p = parse(uriIn.value);
+    scriptOut.textContent = 'use ' + db + '\\ndb.createUser({\\n  user: ' + JSON.stringify(user) + ',\\n  pwd: '
+      + (pass ? JSON.stringify(pass) : '"<CONTRASEÑA>"') + ',\\n  roles: [{ role: "readWrite", db: ' + JSON.stringify(db) + ' }]\\n})';
+    var srv = p && p.scheme === 'mongodb+srv';
+    // Atlas (+srv): los usuarios viven en admin, que es el authSource por defecto
+    uriOut.textContent = (p ? p.scheme : 'mongodb') + '://' + encodeURIComponent(user) + ':'
+      + (pass ? encodeURIComponent(pass) : '<CONTRASEÑA>') + '@' + (p ? p.host : 'HOST') + '/' + db
+      + (srv ? '' : '?authSource=' + encodeURIComponent(db));
+    if (useBtn) useBtn.disabled = !pass || !p;
+  }
+  var gen = document.getElementById('mongo-pass-gen');
+  if (gen) gen.addEventListener('click', function () {
+    var b = new Uint8Array(18);
+    crypto.getRandomValues(b);
+    passIn.value = btoa(String.fromCharCode.apply(null, b)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+    refresh();
+  });
+  if (useBtn) useBtn.addEventListener('click', function () { uriIn.value = uriOut.textContent; refresh(); });
+  [uriIn, dbIn, passIn].forEach(function (i) { i.addEventListener('input', refresh); });
+  refresh();
+})();
 // Copiar al portapapeles: <button data-copy="#id">
 document.querySelectorAll('[data-copy]').forEach(function (btn) {
   btn.addEventListener('click', function () {

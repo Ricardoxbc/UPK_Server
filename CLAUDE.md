@@ -44,6 +44,12 @@ Página del cliente en Sincronización: URI visible, comando `mongosh` (usuario 
 base, clave nueva en cada carga), *Probar webhook* (POST `event:"test"` desde el servidor al webhook guardado) y la
 descripción del cron en `cronText` de `PANEL_SCRIPT` (casos comunes; el resto dice "Personalizada").
 
+Modos: `syncService.enabled` (activo, sincroniza) + `installed` (falta en documentos viejos: = enabled). Desactivado =
+installed sin enabled: `/components` envía `enabled: true` (= instalado, para Launchers anteriores), `active: false` y
+env sin `UPK_MONGODB_URI`/`UPK_WEBHOOK_URL` con `UPK_SYNC_ACTIVE=false`. `revision` (huella del estado deseado, sin la
+URL de descarga) y `pollSeconds`: el servicio 1.4.0+ consulta cada minuto (`source=service`) y ejecuta el Launcher si
+cambió. El panel guarda con `$set` por campo (el servicio escribe `lastContact` a la vez). Usuario/URI de Mongo los
+arma `panel.js` (`[data-mongo-helper]`); la contraseña no tiene `name` y no se envía.
 Diagnóstico: `syncService.lastContact` (última consulta aceptada de `/components`) y `syncService.lastRejected`
 (Launcher con otra clave), visibles en el panel; el estado reportado solo cambia cuando el Launcher aplica algo.
 `registerVersion` rechaza un app.jar cuya `Implementation-Version` no sea el número publicado.
