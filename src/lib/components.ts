@@ -132,6 +132,11 @@ export function cleanSyncEnv(input: Record<string, unknown>): Partial<Record<Syn
 /** Respuesta de /components que entiende el Launcher (ComponentsResponse). */
 export interface ComponentsResponse {
   clientId: string
+  /**
+   * Órdenes de edición de UPK Web: el Launcher (modo servidor) activa o desactiva el procesador de la app
+   * (preferencias _web_comandos_, _mongo_uri_, _mongo_db_). Solo con acceso web y la base configurada.
+   */
+  webCommands: { enabled: boolean; mongoUri?: string; mongoDb?: string }
   syncService: {
     enabled: boolean
     version?: string
@@ -147,12 +152,20 @@ export interface ComponentsResponse {
   }
 }
 
+/** Estado deseado del procesador de órdenes web de la app (ver ComponentsResponse.webCommands). */
+export function webCommandsFor(client: Client, settings: SyncServiceSettings): ComponentsResponse['webCommands'] {
+  const mongoUri = settings.env.UPK_MONGODB_URI?.trim()
+  const mongoDb = settings.env.UPK_MONGODB_DB?.trim()
+  if (!client.active || client.webAccess !== true || !settings.enabled || !mongoUri || !mongoDb) return { enabled: false }
+  return { enabled: true, mongoUri, mongoDb }
+}
+
 export async function computeComponents(
   client: Client,
   downloadUrl: (p: ComponentPackage) => string,
 ): Promise<ComponentsResponse> {
   const settings = syncSettings(client)
-  const base = { clientId: client.clientId }
+  const base = { clientId: client.clientId, webCommands: webCommandsFor(client, settings) }
   if (!client.active || !settings.enabled) return { ...base, syncService: { enabled: false } }
   const pkg = await targetPackage(settings)
   const reset = settings.resetId ? { resetId: settings.resetId } : {}

@@ -90,3 +90,6 @@ constante; sin `WEB_API_TOKEN` la ruta responde 404). Devuelve `{clientId, name,
 `clients.syncService.env` solo si el cliente está activo y tiene `webAccess: true` (casilla *Acceso web* en Clientes);
 si no, el mismo 404 (no revela si existe); 409 si falta la URI o la base. UPK Web (`../UPK_Web`, Vercel) la usa al iniciar
 sesión para conectarse con el usuario de Mongo de ese cliente.
+`/api/v1/components` incluye además `webCommands: {enabled, mongoUri?, mongoDb?}` (`webCommandsFor` en `lib/components.ts`:
+activo + `webAccess` + sincronización activada + URI y base): el Launcher del equipo servidor lo copia a las preferencias de
+la app (`_web_comandos_`, `_mongo_uri_`, `_mongo_db_`) para encender o apagar su procesador de órdenes.
