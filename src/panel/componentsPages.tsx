@@ -5,6 +5,7 @@ import {
   audit, clients, componentPackages, componentReports, SYNC_ENV_KEYS, type ComponentState,
 } from '../lib/db.js'
 import { cleanSyncEnv, registerComponentPackage, syncSettings, targetPackage } from '../lib/components.js'
+import type { SyncServiceSettings } from '../lib/db.js'
 import { ValidationError } from '../lib/releases.js'
 import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
@@ -26,6 +27,11 @@ const ENV_LABEL: Record<(typeof SYNC_ENV_KEYS)[number], [string, string]> = {
   UPK_MONGODB_DB: ['Base de MongoDB', 'mobile-conn'],
   UPK_WEBHOOK_URL: ['Webhook (opcional)', 'https://…/webhook/…'],
   SYNC_CRON: ['Frecuencia (cron, opcional)', '*/5 * * * *  (cada 5 minutos)'],
+}
+
+/** Un Launcher con otra clave consultó después del vínculo actual (o sin vínculo previo). */
+function rejectedAfterBind(s: SyncServiceSettings): boolean {
+  return !!s.lastRejected && (!s.boundAt || s.lastRejected.at > s.boundAt)
 }
 
 function StateTag(props: { state: ComponentState | undefined }) {
@@ -63,7 +69,9 @@ componentsPages.get('/', async (c) => {
                 <td><StateTag state={s.status?.state} /> {s.status?.version}
                   {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
                   <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div></td>
-                <td>{s.boundMachine ?? <span class="muted">—</span>}</td>
+                <td>{s.boundMachine ?? <span class="muted">—</span>}
+                  {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
+                  {s.lastContact && <div class="muted">consultó {formatDate(s.lastContact.at)}</div>}</td>
                 <td><a href={`/panel/components/clients/${encodeURIComponent(cl.clientId)}`}>Configurar</a></td>
               </tr>
             )
@@ -220,7 +228,16 @@ db.createUser({
           </form>
         )}
       </div>
-      <p class="muted">Reinicie el vínculo si reinstaló el equipo servidor o cambió de PC.</p>
+      {s.lastContact && <p class="muted">Última consulta del Launcher vinculado: <b>{formatDate(s.lastContact.at)}</b>
+        desde {s.lastContact.machine}{s.lastContact.ip ? ` (${s.lastContact.ip})` : ''}. El estado de abajo solo cambia cuando
+        el Launcher aplica algo; si esta fecha no avanza, el Launcher en modo servidor no está llegando.</p>}
+      {!s.lastContact && s.keyHash && <p class="muted">El Launcher vinculado aún no consultó desde que se registran las consultas.</p>}
+      {rejectedAfterBind(s) && s.lastRejected && <div class="msg err">Rechazado: <b>{s.lastRejected.machine}</b>
+        {s.lastRejected.ip ? ` (${s.lastRejected.ip})` : ''} consultó {formatDate(s.lastRejected.at)} con otra clave. Si ese es el
+        equipo servidor (p. ej. se borró <code>launcher.properties</code> o se reinstaló), reinicie el vínculo y vuelva a abrir el
+        sistema allí.</div>}
+      <p class="muted">Reinicie el vínculo si reinstaló el equipo servidor o cambió de PC. Solo consulta el Launcher en
+        <b>modo servidor</b>; los equipos en modo cliente nunca instalan el servicio.</p>
 
       <h2>Estado de la sincronización</h2>
       <div class="box actions" style="justify-content:space-between">
@@ -353,7 +370,10 @@ componentsPages.post('/clients/:clientId/unbind', async (c) => {
   const clientId = c.req.param('clientId')
   const base = `/panel/components/clients/${encodeURIComponent(clientId)}`
   const result = await clients().updateOne({ clientId },
-    { $set: { 'syncService.keyHash': null, 'syncService.boundMachine': null, 'syncService.boundAt': null } })
+    { $set: {
+      'syncService.keyHash': null, 'syncService.boundMachine': null, 'syncService.boundAt': null,
+      'syncService.lastContact': null, 'syncService.lastRejected': null,
+    } })
   if (!result.matchedCount) return redirectWith(c, '/panel/components', 'error', 'Cliente no encontrado')
   await audit(c.get('username'), 'component.unbind', clientId)
   return redirectWith(c, base, 'ok', 'Vínculo reiniciado.')

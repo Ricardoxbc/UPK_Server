@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb'
 import { audit, clients, versions, type AppVersion, type Client } from './db.js'
 import { field, looksLikeJar, storeVersionFile, type JarUpload } from './storage.js'
 import { verifySignature } from './signature.js'
+import { parseManifest, ZipReader } from './zip.js'
 import { compareVersions, isValidVersion, maxVersion } from './version.js'
 
 export class ValidationError extends Error {}
@@ -63,6 +64,13 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
       throw new ValidationError('Para publicar, seleccione al menos un cliente')
     }
     if (!(await looksLikeJar(tempPath))) throw new ValidationError('El archivo no es un jar')
+    const manifestVersion = await jarImplementationVersion(tempPath)
+    if (manifestVersion && manifestVersion !== number) {
+      // El Launcher toma la versión del manifest si app.jar no es el que instaló: con otra versión
+      // el equipo consultaría siempre con la vieja y descargaría la misma en cada inicio.
+      throw new ValidationError(`El jar dice versión ${manifestVersion} en su manifest (Implementation-Version), no ${number}. `
+        + 'Cambie <version> en el pom.xml de la app, recompile y vuelva a firmar.')
+    }
     if (!(await verifySignature(tempPath, signature))) {
       throw new ValidationError('Firma inválida: el jar no fue firmado con la clave privada de UPK')
     }
@@ -92,6 +100,20 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
     return version
   } finally {
     if (tempPath) await rm(tempPath, { force: true })
+  }
+}
+
+/** Implementation-Version del manifest del jar; null si no la trae o no se puede leer. */
+async function jarImplementationVersion(path: string): Promise<string | null> {
+  let zip: ZipReader | null = null
+  try {
+    zip = await ZipReader.open(path)
+    const bytes = await zip.read('META-INF/MANIFEST.MF')
+    return bytes ? parseManifest(bytes.toString('utf8'))['Implementation-Version']?.trim() || null : null
+  } catch {
+    return null
+  } finally {
+    await zip?.close()
   }
 }
 

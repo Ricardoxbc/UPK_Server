@@ -332,7 +332,7 @@ publicRoutes.post('/report', async (c) => {
 
 type KeyedClient = { client: Client } | { error: Response }
 
-async function authorizeComponents(c: Context, clientId: string, machine: string): Promise<KeyedClient> {
+async function authorizeComponents(c: Context, clientId: string, machine: string, track = false): Promise<KeyedClient> {
   const key = text(c.req.header('x-client-key'), 200)
   if (!isValidClientId(clientId) || !isValidClientKey(key)) {
     return { error: c.json({ error: 'Parámetros requeridos: clientId válido y cabecera X-Client-Key' }, 400) }
@@ -342,7 +342,15 @@ async function authorizeComponents(c: Context, clientId: string, machine: string
   const check = await checkClientKey(client, key, machine)
   if (check === 'mismatch') {
     console.warn(`[components] Clave rechazada para ${clientId} desde ${machine || '?'} (${clientIp(c) ?? '?'})`)
+    if (track) {
+      await clients().updateOne({ clientId },
+        { $set: { 'syncService.lastRejected': { machine: machine || '?', ip: clientIp(c), at: new Date() } } })
+    }
     return { error: c.json({ error: 'Este equipo no es el vinculado al cliente. Reinicie el vínculo en el panel.' }, 403) }
+  }
+  if (track) {
+    await clients().updateOne({ clientId },
+      { $set: { 'syncService.lastContact': { machine: machine || '?', ip: clientIp(c), at: new Date() } } })
   }
   return { client: (await clients().findOne({ clientId }))! }
 }
@@ -350,7 +358,7 @@ async function authorizeComponents(c: Context, clientId: string, machine: string
 /** Estado deseado de los componentes: GET /api/v1/components?clientId=ID&machine=PC (X-Client-Key). */
 publicRoutes.get('/components', async (c) => {
   const clientId = text(c.req.query('clientId'), 60)
-  const auth = await authorizeComponents(c, clientId, text(c.req.query('machine'), 100))
+  const auth = await authorizeComponents(c, clientId, text(c.req.query('machine'), 100), true)
   if ('error' in auth) return auth.error
   const base = publicBaseUrl(c)
   const response = await computeComponents(auth.client,

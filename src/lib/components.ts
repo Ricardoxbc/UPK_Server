@@ -62,7 +62,7 @@ export async function registerComponentPackage(upload: JarUpload, username: stri
 export function emptySyncSettings(): SyncServiceSettings {
   return {
     enabled: false, packageId: null, env: {}, keyHash: null, boundMachine: null, boundAt: null, status: null,
-    resetId: null, resetRequestedAt: null, resetDoneAt: null,
+    resetId: null, resetRequestedAt: null, resetDoneAt: null, lastContact: null, lastRejected: null,
   }
 }
 

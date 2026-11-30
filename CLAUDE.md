@@ -44,6 +44,10 @@ Página del cliente en Sincronización: URI visible, comando `mongosh` (usuario 
 base, clave nueva en cada carga), *Probar webhook* (POST `event:"test"` desde el servidor al webhook guardado) y la
 descripción del cron en `cronText` de `PANEL_SCRIPT` (casos comunes; el resto dice "Personalizada").
 
+Diagnóstico: `syncService.lastContact` (última consulta aceptada de `/components`) y `syncService.lastRejected`
+(Launcher con otra clave), visibles en el panel; el estado reportado solo cambia cuando el Launcher aplica algo.
+`registerVersion` rechaza un app.jar cuya `Implementation-Version` no sea el número publicado.
+
 ## Launcher (autoactualización) y panel
 `src/lib/launcher.ts` (`registerLauncherRelease` con validaciones: versión mayor, manifest = versión, Main-Class,
 **misma clave pública embebida**, bytecode ≤ 52; `launcherOffer`; URL firmada HMAC derivada de `SESSION_SECRET`,

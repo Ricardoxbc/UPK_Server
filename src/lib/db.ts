@@ -161,6 +161,16 @@ export interface SyncServiceSettings {
   resetId: string | null
   resetRequestedAt: Date | null
   resetDoneAt: Date | null
+  /** Última consulta aceptada del Launcher vinculado (para saber si llega, aunque no reporte nada nuevo). */
+  lastContact: SyncContact | null
+  /** Último Launcher rechazado por traer otra clave (equipo no vinculado o clave perdida). */
+  lastRejected: SyncContact | null
+}
+
+export interface SyncContact {
+  machine: string
+  ip: string | null
+  at: Date
 }
 
 export interface ComponentStatus {
