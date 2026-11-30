@@ -34,6 +34,12 @@ export const config = {
   /** Cookies Secure (desactivar solo en desarrollo local por http). */
   secureCookie: process.env.SECURE_COOKIE !== 'false',
   timeZone: process.env.TIMEZONE?.trim() || 'America/Lima',
+  /** Token que usa UPK Web para pedir la conexión de MongoDB de un cliente (/api/web). Sin definir = API apagada. */
+  webApiToken: process.env.WEB_API_TOKEN?.trim() || null,
+}
+
+if (config.webApiToken !== null && config.webApiToken.length < 32) {
+  throw new Error('WEB_API_TOKEN debe tener al menos 32 caracteres')
 }
 
 if (config.sessionSecret.length < 32) {

@@ -8,6 +8,7 @@ import { hashPassword } from './lib/auth.js'
 import { checkDataDirWritable, cleanTempFiles, fileStatus } from './lib/storage.js'
 import { publicRoutes } from './routes/public.js'
 import { adminRoutes } from './routes/admin.js'
+import { webRoutes } from './routes/web.js'
 import { panel } from './panel/index.js'
 
 const UPLOAD_PATHS = new Set(['/api/admin/versions', '/panel/versions/new', '/api/admin/components', '/panel/components/new',
@@ -35,6 +36,7 @@ app.get('/', (c) => c.redirect('/panel/versions'))
 app.get('/health', (c) => c.json({ ok: true }))
 app.route('/api/v1', publicRoutes)
 app.route('/api/admin', adminRoutes)
+app.route('/api/web', webRoutes)
 app.route('/panel', panel)
 
 app.onError((e, c) => {

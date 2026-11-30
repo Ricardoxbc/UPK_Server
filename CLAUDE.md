@@ -79,3 +79,10 @@ POST con curl.
 ## Estado
 Desplegado en EasyPanel (nombres en inglés) y probado en el servidor real: funciona, incluidos el panel rediseñado y
 la página Launcher. El despliegue automático por webhook de GitHub funciona (push a `main` → EasyPanel despliega).
+
+## API para UPK Web
+`src/routes/web.ts`: `GET /api/web/clients/:clientId` con `Authorization: Bearer <WEB_API_TOKEN>` (comparación en tiempo
+constante; sin `WEB_API_TOKEN` la ruta responde 404). Devuelve `{clientId, name, mongoUri, mongoDb}` desde
+`clients.syncService.env` solo si el cliente está activo y tiene `webAccess: true` (casilla *Acceso web* en Clientes);
+si no, el mismo 404 (no revela si existe); 409 si falta la URI o la base. UPK Web (`../UPK_Web`, Vercel) la usa al iniciar
+sesión para conectarse con el usuario de Mongo de ese cliente.

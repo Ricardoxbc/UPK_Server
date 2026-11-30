@@ -40,6 +40,8 @@ export interface Client {
   syncService?: SyncServiceSettings
   /** Registro de equipos (clientMachines). undefined = activado. */
   telemetry?: boolean
+  /** UPK Web puede usar la base de MongoDB de este cliente (ver routes/web.ts). undefined = no. */
+  webAccess?: boolean
 }
 
 /**

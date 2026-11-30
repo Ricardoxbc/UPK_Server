@@ -70,6 +70,7 @@ clientsPages.get('/', async (c) => {
                     <input name="name" value={cl.name} placeholder="Nombre / empresa" size={20} />
                     <label><input type="checkbox" name="active" checked={cl.active} /> Activo</label>
                     <label title="Guardar qué equipos usan este cliente.id"><input type="checkbox" name="telemetry" checked={cl.telemetry !== false} /> Registrar equipos</label>
+                    <label title="UPK Web puede usar la base de MongoDB de la sincronización de este cliente"><input type="checkbox" name="webAccess" checked={cl.webAccess === true} /> Acceso web</label>
                     <button>Guardar</button>
                   </form>
                 </td>
@@ -180,9 +181,10 @@ clientsPages.post('/:clientId', async (c) => {
   const form = await c.req.parseBody()
   const changes = {
     name: String(form.name ?? '').trim().slice(0, 100), active: form.active === 'on', telemetry: form.telemetry === 'on',
+    webAccess: form.webAccess === 'on',
   }
   const result = await clients().updateOne({ clientId }, { $set: changes })
   if (!result.matchedCount) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
-  await audit(c.get('username'), 'client.update', `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}`)
+  await audit(c.get('username'), 'client.update', `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}, web=${changes.webAccess}`)
   return redirectWith(c, '/panel/clients', 'ok', `Cliente ${clientId} guardado.`)
 })
