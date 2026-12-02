@@ -23,9 +23,18 @@ function parts(v: string | null | undefined): number[] {
   })
 }
 
-/** Formato aceptado al publicar: 1.2, 1.2.3 o 1.2.3.4. */
+/** Formato aceptado al publicar el Launcher y los componentes: 1.2, 1.2.3 o 1.2.3.4. */
 export function isValidVersion(v: string): boolean {
   return /^\d{1,4}(\.\d{1,5}){1,3}$/.test(v)
+}
+
+/**
+ * Formato aceptado para app.jar: como isValidVersion más un sufijo opcional para trazabilidad
+ * (1.0, 1.0.0, 1.0.0-emmanuel, 1.0-cpx-almacenes). El sufijo (letras, números y guiones) no cuenta
+ * al comparar: 1.0.0-emmanuel y 1.0.0 son la misma versión. Máximo 40 caracteres (lo que guarda /update).
+ */
+export function isValidAppVersion(v: string): boolean {
+  return v.length <= 40 && /^\d{1,4}(\.\d{1,5}){1,3}(-[A-Za-z0-9]+)*$/.test(v)
 }
 
 export function maxVersion<T>(items: T[], getNumber: (item: T) => string): T | undefined {

@@ -4,7 +4,7 @@ import { audit, clients, versions, type AppVersion, type Client } from './db.js'
 import { field, looksLikeJar, storeVersionFile, type JarUpload } from './storage.js'
 import { verifySignature } from './signature.js'
 import { parseManifest, ZipReader } from './zip.js'
-import { compareVersions, isValidVersion, maxVersion } from './version.js'
+import { compareVersions, isValidAppVersion, maxVersion } from './version.js'
 
 export class ValidationError extends Error {}
 
@@ -19,7 +19,8 @@ export function parseClientIds(values: string[] | undefined): string[] {
 /**
  * Valida la lista de clientes de una versión:
  *  - todos deben existir (evita asignar a un cliente mal escrito),
- *  - ningún cliente puede tener dos versiones con el mismo número (sería ambiguo cuál recibe).
+ *  - ningún cliente puede tener dos versiones con el mismo número (sería ambiguo cuál recibe);
+ *    el sufijo no cuenta: 1.0.0 y 1.0.0-emmanuel chocan.
  */
 export async function validateTargets(number: string, clientIds: string[], excludeVersionId?: ObjectId): Promise<void> {
   if (clientIds.length === 0) return
@@ -29,14 +30,16 @@ export async function validateTargets(number: string, clientIds: string[], exclu
   if (unknown.length > 0) {
     throw new ValidationError(`Clientes no registrados: ${unknown.join(', ')}. Agréguelos primero en Clientes.`)
   }
-  const clash = await versions().findOne({
-    number,
-    clientIds: { $in: clientIds },
-    ...(excludeVersionId ? { _id: { $ne: excludeVersionId } } : {}),
-  })
+  // El sufijo no cuenta al comparar (1.0.0-emmanuel = 1.0.0): se compara el número, no el texto
+  const others = await versions().find(
+    { clientIds: { $in: clientIds }, ...(excludeVersionId ? { _id: { $ne: excludeVersionId } } : {}) },
+    { projection: { number: 1, clientIds: 1 } },
+  ).toArray()
+  const clash = others.find((v) => compareVersions(v.number, number) === 0)
   if (clash) {
     const shared = clash.clientIds.filter((id) => clientIds.includes(id))
-    throw new ValidationError(`Ya existe una versión ${number} para: ${shared.join(', ')}`)
+    const same = clash.number === number ? '' : ' (el sufijo no cuenta: suba el número)'
+    throw new ValidationError(`Ya existe la versión ${clash.number} para: ${shared.join(', ')}${same}`)
   }
 }
 
@@ -55,7 +58,9 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
     const publish = isTrue(field(upload, 'publish'))
 
     if (!tempPath || !upload.sha256 || upload.size === 0) throw new ValidationError('Falta el archivo jar')
-    if (!isValidVersion(number)) throw new ValidationError('Número de versión inválido (ej.: 1.5.0)')
+    if (!isValidAppVersion(number)) {
+      throw new ValidationError('Número de versión inválido (ej.: 1.5.0 o 1.5.0-cliente: números con puntos y un sufijo opcional con letras, números y guiones)')
+    }
     if (!signature) throw new ValidationError('Falta la firma (salida de Firmador firmar)')
     if (sentSha && sentSha !== upload.sha256) {
       throw new ValidationError('El SHA-256 enviado no coincide con el del archivo recibido')
@@ -65,11 +70,13 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
     }
     if (!(await looksLikeJar(tempPath))) throw new ValidationError('El archivo no es un jar')
     const manifestVersion = await jarImplementationVersion(tempPath)
-    if (manifestVersion && manifestVersion !== number) {
-      // El Launcher toma la versión del manifest si app.jar no es el que instaló: con otra versión
+    if (manifestVersion && compareVersions(manifestVersion, number) !== 0) {
+      // Los Launcher anteriores a 2026-11-30 toman la versión del manifest al iniciar: con otro número
       // el equipo consultaría siempre con la vieja y descargaría la misma en cada inicio.
+      // Solo el sufijo distinto (manifest 1.0.0, publicada 1.0.0-cliente) sí se acepta: para el
+      // Launcher son la misma versión, así se pueden registrar jar viejos sin su código fuente.
       throw new ValidationError(`El jar dice versión ${manifestVersion} en su manifest (Implementation-Version), no ${number}. `
-        + 'Cambie <version> en el pom.xml de la app, recompile y vuelva a firmar.')
+        + 'Use el mismo número (el sufijo puede ser distinto) o cambie <version> en el pom.xml de la app, recompile y vuelva a firmar.')
     }
     if (!(await verifySignature(tempPath, signature))) {
       throw new ValidationError('Firma inválida: el jar no fue firmado con la clave privada de UPK')
@@ -205,7 +212,10 @@ export async function clientVersionKinds(list: Client[]): Promise<Map<string, Cl
     .toArray()
   const kinds = new Map<string, ClientVersionKind>()
   for (const c of list) {
-    const match = assigned.find((v) => v.number === c.lastVersion && v.clientIds.includes(c.clientId))
+    // Primero el texto exacto; si no, el mismo número (un Launcher viejo informa 1.0.0 por 1.0.0-cliente)
+    const mine = assigned.filter((v) => v.clientIds.includes(c.clientId))
+    const match = mine.find((v) => v.number === c.lastVersion)
+      ?? (c.lastVersion ? mine.find((v) => compareVersions(v.number, c.lastVersion) === 0) : undefined)
     kinds.set(c.clientId, match ? (match.isGlobal ? 'global' : 'custom') : 'unknown')
   }
   return kinds

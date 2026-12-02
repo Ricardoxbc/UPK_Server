@@ -80,7 +80,7 @@ versionsPages.get('/new', async (c) => {
         el nombre del archivo no importa (se guarda como app.jar). Obtenga la firma con <code>java -cp Launcher.jar com.upksoft.launcher.tools.Firmador firmar app.jar private_key.b64</code>
         (imprime <code>sha256</code> y <code>firma</code>).</p>
       <form class="grid box" method="post" action="/panel/versions/new" enctype="multipart/form-data" data-confirm-clients>
-        <label>Versión</label><input name="version" placeholder="1.5.0" required pattern="\d+(\.\d+){1,3}" />
+        <label>Versión</label><input name="version" placeholder="1.5.0 o 1.5.0-cliente" required maxlength={40} pattern="\d+(\.\d+){1,3}(-[A-Za-z0-9]+)*" />
         <label>Firma (Base64)</label><textarea name="signature" rows={3} required></textarea>
         <label>SHA-256 (opcional)</label><input name="sha256" placeholder="si lo pega, se compara con el del archivo" />
         <label>Notas</label><textarea name="notes" rows={3} placeholder="Novedades que verá el usuario"></textarea>

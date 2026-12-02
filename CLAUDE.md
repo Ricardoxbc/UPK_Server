@@ -52,7 +52,11 @@ cambió. El panel guarda con `$set` por campo (el servicio escribe `lastContact`
 arma `panel.js` (`[data-mongo-helper]`); la contraseña no tiene `name` y no se envía.
 Diagnóstico: `syncService.lastContact` (última consulta aceptada de `/components`) y `syncService.lastRejected`
 (Launcher con otra clave), visibles en el panel; el estado reportado solo cambia cuando el Launcher aplica algo.
-`registerVersion` rechaza un app.jar cuya `Implementation-Version` no sea el número publicado.
+`registerVersion` rechaza un app.jar cuya `Implementation-Version` tenga otro número que el publicado (el sufijo puede
+diferir: manifest 1.0.0 se acepta como 1.0.0-cliente, para registrar jar viejos sin código fuente).
+Versiones de app.jar con sufijo opcional (`isValidAppVersion`: `1.0`, `1.0.0-emmanuel`, `1.0-cpx-almacenes`; ≤ 40) para
+trazabilidad; el sufijo no cuenta al comparar, así que `validateTargets` choca por número (1.0.0 = 1.0.0-x). Launcher y
+componentes siguen con `isValidVersion` (sin sufijo). Igual en el Launcher: `VersionUtil.esVersionApp`.
 
 ## Launcher (autoactualización) y panel
 `src/lib/launcher.ts` (`registerLauncherRelease` con validaciones: versión mayor, manifest = versión, Main-Class,
