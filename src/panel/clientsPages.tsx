@@ -157,7 +157,23 @@ clientsPages.get('/', async (c) => {
             ? <OwnerRow owner={r.owner} list={byOwner.get(r.owner._id!.toHexString())!} stats={stats} />
             : <ClientRow cl={r.client!} stats={stats} owners={ownerList} back="/panel/clients" />)}
         </tbody>
-      </table>
+      </table>      
+
+      <h2>Agregar cliente</h2>
+      <form method="post" action="/panel/clients" class="actions box">
+        <input name="clientId" placeholder="cliente.id exacto" required pattern="[A-Za-z0-9._\-]{2,60}" />
+        <input name="name" placeholder="Nombre / empresa" size={30} />
+        <button class="primary">Agregar</button>
+      </form>
+
+      <h2>Agregar titular</h2>
+      <p class="muted">Una persona con varios clientes (por ejemplo, una empresa por servidor). Después elija el titular en
+        cada cliente, o agréguelos desde la página del titular.</p>
+      <form method="post" action="/panel/owners" class="actions box">
+        <input name="name" placeholder="Nombre de la persona" required size={30} />
+        <input name="phone" placeholder="Teléfono (opcional)" size={18} />
+        <button class="primary">Agregar titular</button>
+      </form>
 
       <h2 id="identificaciones">Identificaciones</h2>
       <p class="muted">Cuando un equipo no tiene <code>launcher.properties</code> (instalación copiada o archivo borrado), el Launcher
@@ -180,22 +196,6 @@ clientsPages.get('/', async (c) => {
           ))}
         </tbody>
       </table>
-
-      <h2>Agregar cliente</h2>
-      <form method="post" action="/panel/clients" class="actions box">
-        <input name="clientId" placeholder="cliente.id exacto" required pattern="[A-Za-z0-9._\-]{2,60}" />
-        <input name="name" placeholder="Nombre / empresa" size={30} />
-        <button class="primary">Agregar</button>
-      </form>
-
-      <h2>Agregar titular</h2>
-      <p class="muted">Una persona con varios clientes (por ejemplo, una empresa por servidor). Después elija el titular en
-        cada cliente, o agréguelos desde la página del titular.</p>
-      <form method="post" action="/panel/owners" class="actions box">
-        <input name="name" placeholder="Nombre de la persona" required size={30} />
-        <input name="phone" placeholder="Teléfono (opcional)" size={18} />
-        <button class="primary">Agregar titular</button>
-      </form>
     </Layout>,
   )
 })
