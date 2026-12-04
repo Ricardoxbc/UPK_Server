@@ -181,4 +181,5 @@ Si se define `NEW_API_URL`, la respuesta incluye `newApiUrl` y cada Launcher act
 
 `versions`, `clients`, `reports` (caducan a los 180 días; `component: launcher` para el Launcher), `admins`,
 `apiTokens` (solo el hash), `auditLog`, `launcherReleases`, `launcherLinks` (solo el hash; se borran 30 días
-después de vencer), `settings` (`_id: launcher` → `distribution`). Los índices se crean al arrancar.
+después de vencer), `settings` (`_id: launcher` → `distribution`), `owners` (titulares: la persona dueña de varios
+clientes; cada cliente apunta a uno con `ownerId`). Los índices se crean al arrancar.

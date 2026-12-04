@@ -116,7 +116,7 @@ export function Layout(props: {
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>{props.title} · UPK Server</title>
         <link rel="stylesheet" href="/panel/style.css?v=3" />
-        <script src="/panel/panel.js?v=4" defer></script>
+        <script src="/panel/panel.js?v=5" defer></script>
       </head>
       <body>
         {props.username ? (
@@ -338,7 +338,23 @@ document.querySelectorAll('form').forEach(function (form) {
   var scriptOut = document.getElementById('mongo-script');
   var uriOut = document.getElementById('mongo-uri');
   var useBtn = document.getElementById('mongo-uri-use');
+  var warn = document.getElementById('mongo-uri-warn');
+  var publicHost = box.getAttribute('data-public-host');
   function dec(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+  // Avisos sobre la URI guardada: sin TLS o sin puerto (el Mongo del VPS no está en el 27017)
+  function check(p) {
+    if (!warn) return;
+    var uri = uriIn.value.trim();
+    var issues = [];
+    if (p && p.scheme === 'mongodb') {
+      if (!/[?&](tls|ssl)=true(&|$)/i.test(uri)) issues.push('no tiene <code>tls=true</code>: los datos viajarían sin cifrar');
+      if (!/:\\d+$/.test(p.host)) issues.push('no indica el puerto: se usaría el 27017');
+      else if (publicHost && p.host !== publicHost) issues.push('el host no es <code>' + publicHost + '</code>');
+      else if (/^\\d+\\.\\d+\\.\\d+\\.\\d+:/.test(p.host)) issues.push('usa una IP: con TLS hace falta el dominio del certificado');
+    }
+    warn.innerHTML = issues.length ? 'La URI ' + issues.join('; ') + '.' : '';
+    warn.hidden = !issues.length;
+  }
   function parse(uri) {
     var m = /^(mongodb(?:\\+srv)?):\\/\\/(?:([^:@\\/]*)(?::([^@\\/]*))?@)?([^\\/?]+)/.exec(uri.trim());
     return m ? { scheme: m[1], user: m[2] ? dec(m[2]) : '', pass: m[3] ? dec(m[3]) : '', host: m[4] } : null;
@@ -351,12 +367,14 @@ document.querySelectorAll('form').forEach(function (form) {
     var p = parse(uriIn.value);
     scriptOut.textContent = 'use ' + db + '\\ndb.createUser({\\n  user: ' + JSON.stringify(user) + ',\\n  pwd: '
       + (pass ? JSON.stringify(pass) : '"<CONTRASEÑA>"') + ',\\n  roles: [{ role: "readWrite", db: ' + JSON.stringify(db) + ' }]\\n})';
-    var srv = p && p.scheme === 'mongodb+srv';
-    // Atlas (+srv): los usuarios viven en admin, que es el authSource por defecto
-    uriOut.textContent = (p ? p.scheme : 'mongodb') + '://' + encodeURIComponent(user) + ':'
-      + (pass ? encodeURIComponent(pass) : '<CONTRASEÑA>') + '@' + (p ? p.host : 'HOST') + '/' + db
-      + (srv ? '' : '?authSource=' + encodeURIComponent(db));
-    if (useBtn) useBtn.disabled = !pass || !p;
+    var srv = !publicHost && p && p.scheme === 'mongodb+srv';
+    var host = srv ? p.host : (publicHost || (p ? p.host : 'HOST'));
+    // Atlas (+srv): los usuarios viven en admin (authSource por defecto) y TLS ya va por defecto
+    uriOut.textContent = (srv ? 'mongodb+srv' : 'mongodb') + '://' + encodeURIComponent(user) + ':'
+      + (pass ? encodeURIComponent(pass) : '<CONTRASEÑA>') + '@' + host + '/' + db
+      + (srv ? '' : '?authSource=' + encodeURIComponent(db) + '&tls=true');
+    if (useBtn) useBtn.disabled = !pass || (!p && !publicHost);
+    check(p);
   }
   var gen = document.getElementById('mongo-pass-gen');
   if (gen) gen.addEventListener('click', function () {

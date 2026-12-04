@@ -12,6 +12,7 @@ import type { SyncServiceSettings } from '../lib/db.js'
 import { ValidationError } from '../lib/releases.js'
 import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
+import { config } from '../lib/config.js'
 import { Layout, formatDate, formatSize } from './layout.js'
 import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
@@ -26,7 +27,7 @@ const STATE_LABEL: Record<ComponentState, string> = {
 }
 
 const ENV_LABEL: Record<(typeof SYNC_ENV_KEYS)[number], [string, string]> = {
-  UPK_MONGODB_URI: ['URI de MongoDB', 'mongodb+srv://usuario:clave@host/'],
+  UPK_MONGODB_URI: ['URI de MongoDB', 'mongodb://usuario:clave@host:puerto/base?authSource=base&tls=true'],
   UPK_MONGODB_DB: ['Base de MongoDB', 'mobile-conn'],
   UPK_WEBHOOK_URL: ['Webhook (opcional)', 'https://…/webhook/…'],
   SYNC_CRON: ['Frecuencia (cron, opcional)', '*/5 * * * *  (cada 5 minutos)'],
@@ -193,6 +194,7 @@ componentsPages.get('/clients/:clientId', async (c) => {
               <input name={key} value={s.env[key] ?? ''} placeholder={ENV_LABEL[key][1]} autocomplete="off" spellcheck={false}
                 style="width:100%" {...(key === 'SYNC_CRON' ? { 'data-cron': '' } : {})} />
               {key === 'SYNC_CRON' && <div class="muted" data-cron-text></div>}
+              {key === 'UPK_MONGODB_URI' && <div class="msg warn" id="mongo-uri-warn" hidden style="margin:6px 0 0"></div>}
             </div>
             {key === 'UPK_MONGODB_DB' && (
               <>
@@ -232,10 +234,12 @@ componentsPages.get('/clients/:clientId', async (c) => {
         del cliente, no ve los datos de los demás. Ejecútelo en <code>mongosh</code> conectado como administrador y use la
         URI resultante en el formulario. Se actualiza al cambiar la base, la URI o la contraseña de arriba. En MongoDB Atlas:
         <i>Database Access → Add New Database User</i>, rol <code>readWrite</code> sobre la base.</p>
-      <div data-mongo-helper data-user={mongoUser} data-default-db={clientId}>
+      <div data-mongo-helper data-user={mongoUser} data-default-db={clientId} data-public-host={config.mongoPublicHost ?? ''}>
         <div class="actions" style="justify-content:flex-end"><button type="button" data-copy="#mongo-script">Copiar script</button></div>
         <pre class="box" id="mongo-script" style="user-select:all;white-space:pre-wrap"></pre>
-        <p class="muted">URI resultante (toma el host de la URI de arriba; si no hay, <code>HOST</code>):</p>
+        <p class="muted">URI resultante, con TLS ({config.mongoPublicHost
+          ? <>host <code>{config.mongoPublicHost}</code></>
+          : <>toma el host de la URI de arriba; si no hay, <code>HOST</code>. Defina <code>MONGO_PUBLIC_HOST</code> para fijarlo</>}):</p>
         <div class="actions" style="justify-content:flex-end">
           <button type="button" data-copy="#mongo-uri">Copiar URI</button>
           <button type="button" id="mongo-uri-use">Usar en el formulario</button>

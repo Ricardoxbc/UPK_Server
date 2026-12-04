@@ -1,9 +1,12 @@
 import { Hono } from 'hono'
-import { audit, clientMachines, clients, identifications, versions, type IdentifyResult } from '../lib/db.js'
-import { clientVersionKinds } from '../lib/releases.js'
+import type { ObjectId } from 'mongodb'
+import {
+  audit, clientMachines, clients, identifications, owners, versions, type Client, type IdentifyResult, type Owner,
+} from '../lib/db.js'
+import { clientVersionKinds, type ClientVersionKind } from '../lib/releases.js'
 import { compareVersions, isValidClientId } from '../lib/version.js'
 import { KindTag, Layout, formatDate } from './layout.js'
-import { query, redirectWith, type PanelEnv } from './helpers.js'
+import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 export const clientsPages = new Hono<PanelEnv>()
 
@@ -15,11 +18,20 @@ const IDENTIFY_LABEL: Record<IdentifyResult, [string, string]> = {
   blocked: ['bloqueado (intentos)', 'failed'],
 }
 
-clientsPages.get('/', async (c) => {
-  const list = await clients().find().sort({ clientId: 1 }).toArray()
+/** Datos de la tabla de clientes que no están en el documento del cliente. */
+export interface ClientStats {
+  kinds: Map<string, ClientVersionKind>
+  /** Mayor versión publicada asignada a cada cliente (lo que recibiría en su próximo inicio). */
+  offered: Map<string, string>
+  /** Equipos vistos en los últimos 30 días; más de un equipo servidor = posible copia. */
+  machines: Map<string, { total: number; servers: number }>
+}
+
+export async function loadClientStats(list: Client[]): Promise<ClientStats> {
   const kinds = await clientVersionKinds(list)
-  // Mayor versión publicada asignada a cada cliente (lo que recibiría en su próximo inicio)
-  const published = await versions().find({ state: 'published' }, { projection: { number: 1, clientIds: 1 } }).toArray()
+  const ids = list.map((c) => c.clientId)
+  const published = await versions()
+    .find({ state: 'published', clientIds: { $in: ids } }, { projection: { number: 1, clientIds: 1 } }).toArray()
   const offered = new Map<string, string>()
   for (const v of published) {
     for (const id of v.clientIds) {
@@ -27,15 +39,106 @@ clientsPages.get('/', async (c) => {
       if (!current || compareVersions(v.number, current) > 0) offered.set(id, v.number)
     }
   }
-  // Equipos vistos en los últimos 30 días por cliente; más de un equipo servidor = posible copia
   const since = new Date(Date.now() - 30 * 24 * 3600 * 1000)
-  const machineStats = new Map<string, { total: number; servers: number }>()
-  for (const m of await clientMachines().find({ lastSeenAt: { $gte: since } }, { projection: { clientId: 1, mode: 1 } }).toArray()) {
-    const st = machineStats.get(m.clientId) ?? { total: 0, servers: 0 }
+  const machines = new Map<string, { total: number; servers: number }>()
+  const found = await clientMachines()
+    .find({ clientId: { $in: ids }, lastSeenAt: { $gte: since } }, { projection: { clientId: 1, mode: 1 } }).toArray()
+  for (const m of found) {
+    const st = machines.get(m.clientId) ?? { total: 0, servers: 0 }
     st.total++
     if (m.mode === 'servidor') st.servers++
-    machineStats.set(m.clientId, st)
+    machines.set(m.clientId, st)
   }
+  return { kinds, offered, machines }
+}
+
+const hasPendingVersion = (cl: Client, stats: ClientStats) => {
+  const next = stats.offered.get(cl.clientId)
+  return !!next && compareVersions(next, cl.lastVersion) > 0
+}
+
+export const ownerHref = (id: ObjectId) => `/panel/owners/${id.toHexString()}`
+
+/** Fila de un cliente con su formulario; back = página a la que vuelve al guardar. */
+export function ClientRow(props: { cl: Client; stats: ClientStats; owners: Owner[]; back: string }) {
+  const { cl, stats } = props
+  const next = stats.offered.get(cl.clientId)
+  const machines = stats.machines.get(cl.clientId)
+  const ownerId = cl.ownerId?.toHexString() ?? ''
+  return (
+    <tr>
+      <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div>{!cl.active && <span class="tag inactive">inactivo</span>}</td>
+      <td>{cl.lastVersion ?? '—'} <KindTag kind={stats.kinds.get(cl.clientId) ?? 'unknown'} /></td>
+      <td>{next ?? <span class="muted">ninguna</span>}{hasPendingVersion(cl, stats) && <span class="tag mandatory">pendiente</span>}
+        <div><a href={`/panel/versions?clientId=${encodeURIComponent(cl.clientId)}`}>ver versiones</a></div></td>
+      <td>{formatDate(cl.lastSeenAt)}<div class="muted">{cl.lastIp ?? ''}</div></td>
+      <td>{cl.telemetry === false
+        ? <span class="muted">desactivado</span>
+        : <a href={`/panel/clients/${encodeURIComponent(cl.clientId)}/machines`}>{machines?.total ?? 0} equipo(s)</a>}
+        {(machines?.servers ?? 0) > 1 && <div><span class="tag failed">{machines!.servers} en modo servidor</span></div>}</td>
+      <td>
+        <form method="post" action={`/panel/clients/${encodeURIComponent(cl.clientId)}`} class="actions">
+          <input type="hidden" name="back" value={props.back} />
+          <input name="name" value={cl.name} placeholder="Nombre / empresa" size={20} />
+          <select name="ownerId" title="Titular: la persona dueña de este cliente">
+            <option value="">Sin titular</option>
+            {props.owners.map((o) => <option value={o._id!.toHexString()} selected={o._id!.toHexString() === ownerId}>{o.name}</option>)}
+          </select>
+          <label><input type="checkbox" name="active" checked={cl.active} /> Activo</label>
+          <label title="Guardar qué equipos usan este cliente.id"><input type="checkbox" name="telemetry" checked={cl.telemetry !== false} /> Registrar equipos</label>
+          <label title="UPK Web puede usar la base de MongoDB de la sincronización de este cliente"><input type="checkbox" name="webAccess" checked={cl.webAccess === true} /> Acceso web</label>
+          <button>Guardar</button>
+        </form>
+      </td>
+    </tr>
+  )
+}
+
+/** Fila de un titular en la lista: el resumen de sus clientes y el enlace a su página. */
+function OwnerRow(props: { owner: Owner; list: Client[]; stats: ClientStats }) {
+  const { owner, list, stats } = props
+  const href = ownerHref(owner._id!)
+  const installed = list.map((c) => c.lastVersion).filter((v): v is string => !!v)
+  const lowest = installed.reduce<string | null>((min, v) => (!min || compareVersions(v, min) < 0 ? v : min), null)
+  const highest = installed.reduce<string | null>((max, v) => (!max || compareVersions(v, max) > 0 ? v : max), null)
+  const seen = list.map((c) => c.lastSeenAt).filter((d): d is Date => !!d)
+  const latest = seen.length ? new Date(Math.max(...seen.map((d) => d.getTime()))) : null
+  const oldest = seen.length ? new Date(Math.min(...seen.map((d) => d.getTime()))) : null
+  const pending = list.filter((c) => hasPendingVersion(c, stats)).length
+  const inactive = list.filter((c) => !c.active).length
+  const machines = list.reduce((n, c) => n + (stats.machines.get(c.clientId)?.total ?? 0), 0)
+  const copied = list.filter((c) => (stats.machines.get(c.clientId)?.servers ?? 0) > 1).length
+  return (
+    <tr>
+      <td><a href={href}><b>{owner.name}</b></a> <span class="tag">titular</span>
+        <div class="muted">{list.length === 0 ? 'Sin clientes' : list.map((c) => c.clientId).join(', ')}</div>
+        {inactive > 0 && <span class="tag inactive">{inactive} inactivo(s)</span>}</td>
+      <td>{!lowest ? '—' : lowest === highest ? lowest : `${lowest} – ${highest}`}</td>
+      <td>{pending > 0 ? <span class="tag mandatory">{pending} pendiente(s)</span> : <span class="muted">al día</span>}</td>
+      <td>{formatDate(latest)}{oldest && latest && oldest.getTime() !== latest.getTime() &&
+        <div class="muted">el más antiguo: {formatDate(oldest)}</div>}</td>
+      <td>{machines} equipo(s){copied > 0 && <div><span class="tag failed">{copied} con varios servidores</span></div>}</td>
+      <td><a href={href}>{list.length} {list.length === 1 ? 'cliente' : 'clientes'} →</a></td>
+    </tr>
+  )
+}
+
+clientsPages.get('/', async (c) => {
+  const list = await clients().find().sort({ clientId: 1 }).toArray()
+  const ownerList = await owners().find().sort({ name: 1 }).toArray()
+  const stats = await loadClientStats(list)
+  // Los clientes con titular se muestran dentro de su titular; el resto, sueltos, ordenados todos juntos
+  const byOwner = new Map(ownerList.map((o) => [o._id!.toHexString(), [] as Client[]]))
+  const loose: Client[] = []
+  for (const cl of list) {
+    const group = cl.ownerId ? byOwner.get(cl.ownerId.toHexString()) : undefined
+    if (group) group.push(cl)
+    else loose.push(cl)
+  }
+  const rows: { key: string; owner?: Owner; client?: Client }[] = [
+    ...ownerList.map((o) => ({ key: o.name, owner: o })),
+    ...loose.map((cl) => ({ key: cl.clientId, client: cl })),
+  ].sort((a, b) => a.key.localeCompare(b.key, 'es', { sensitivity: 'base' }))
   const idents = await identifications().find().sort({ createdAt: -1 }).limit(30).toArray()
   const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000)
   const rejected = idents.filter((i) => i.result !== 'ok' && i.createdAt >= weekAgo).length
@@ -44,39 +147,15 @@ clientsPages.get('/', async (c) => {
       <h1>Clientes</h1>
       <p class="muted">El identificador es el <code>cliente.id</code> del <code>launcher.properties</code> de cada instalación.
         Se registran solos cuando su Launcher consulta, o puede agregarlos aquí antes de instalar.
-        Un cliente inactivo no recibe actualizaciones.</p>
+        Un cliente inactivo no recibe actualizaciones. Los clientes de una misma persona (varias empresas o servidores)
+        se agrupan en su <b>titular</b>.</p>
       <table>
         <thead><tr><th>Cliente</th><th>Instalada</th><th>Disponible</th><th>Último contacto</th><th>Equipos (30 días)</th><th>Configuración</th></tr></thead>
         <tbody>
-          {list.length === 0 && <tr><td colspan={6} class="muted">Sin clientes todavía.</td></tr>}
-          {list.map((cl) => {
-            const next = offered.get(cl.clientId)
-            const pending = next && compareVersions(next, cl.lastVersion) > 0
-            return (
-              <tr>
-                <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div>{!cl.active && <span class="tag inactive">inactivo</span>}</td>
-                <td>{cl.lastVersion ?? '—'} <KindTag kind={kinds.get(cl.clientId) ?? 'unknown'} /></td>
-                <td>{next ?? <span class="muted">ninguna</span>}{pending && <span class="tag mandatory">pendiente</span>}
-                  <div><a href={`/panel/versions?clientId=${encodeURIComponent(cl.clientId)}`}>ver versiones</a></div></td>
-                <td>{formatDate(cl.lastSeenAt)}<div class="muted">{cl.lastIp ?? ''}</div></td>
-                <td>{cl.telemetry === false
-                  ? <span class="muted">desactivado</span>
-                  : <a href={`/panel/clients/${encodeURIComponent(cl.clientId)}/machines`}>
-                      {machineStats.get(cl.clientId)?.total ?? 0} equipo(s)</a>}
-                  {(machineStats.get(cl.clientId)?.servers ?? 0) > 1 &&
-                    <div><span class="tag failed">{machineStats.get(cl.clientId)!.servers} en modo servidor</span></div>}</td>
-                <td>
-                  <form method="post" action={`/panel/clients/${encodeURIComponent(cl.clientId)}`} class="actions">
-                    <input name="name" value={cl.name} placeholder="Nombre / empresa" size={20} />
-                    <label><input type="checkbox" name="active" checked={cl.active} /> Activo</label>
-                    <label title="Guardar qué equipos usan este cliente.id"><input type="checkbox" name="telemetry" checked={cl.telemetry !== false} /> Registrar equipos</label>
-                    <label title="UPK Web puede usar la base de MongoDB de la sincronización de este cliente"><input type="checkbox" name="webAccess" checked={cl.webAccess === true} /> Acceso web</label>
-                    <button>Guardar</button>
-                  </form>
-                </td>
-              </tr>
-            )
-          })}
+          {rows.length === 0 && <tr><td colspan={6} class="muted">Sin clientes todavía.</td></tr>}
+          {rows.map((r) => r.owner
+            ? <OwnerRow owner={r.owner} list={byOwner.get(r.owner._id!.toHexString())!} stats={stats} />
+            : <ClientRow cl={r.client!} stats={stats} owners={ownerList} back="/panel/clients" />)}
         </tbody>
       </table>
 
@@ -107,6 +186,15 @@ clientsPages.get('/', async (c) => {
         <input name="clientId" placeholder="cliente.id exacto" required pattern="[A-Za-z0-9._\-]{2,60}" />
         <input name="name" placeholder="Nombre / empresa" size={30} />
         <button class="primary">Agregar</button>
+      </form>
+
+      <h2>Agregar titular</h2>
+      <p class="muted">Una persona con varios clientes (por ejemplo, una empresa por servidor). Después elija el titular en
+        cada cliente, o agréguelos desde la página del titular.</p>
+      <form method="post" action="/panel/owners" class="actions box">
+        <input name="name" placeholder="Nombre de la persona" required size={30} />
+        <input name="phone" placeholder="Teléfono (opcional)" size={18} />
+        <button class="primary">Agregar titular</button>
       </form>
     </Layout>,
   )
@@ -179,12 +267,20 @@ clientsPages.post('/:clientId/machines/clear', async (c) => {
 clientsPages.post('/:clientId', async (c) => {
   const clientId = c.req.param('clientId')
   const form = await c.req.parseBody()
+  const back = String(form.back ?? '')
+  const backTo = back.startsWith('/panel/') && !back.startsWith('//') ? back : '/panel/clients'
+  const ownerValue = String(form.ownerId ?? '')
+  const ownerId = ownerValue ? toObjectId(ownerValue) : null
+  if (ownerValue && (!ownerId || !(await owners().findOne({ _id: ownerId })))) {
+    return redirectWith(c, backTo, 'error', 'Titular no encontrado')
+  }
   const changes = {
     name: String(form.name ?? '').trim().slice(0, 100), active: form.active === 'on', telemetry: form.telemetry === 'on',
-    webAccess: form.webAccess === 'on',
+    webAccess: form.webAccess === 'on', ownerId,
   }
   const result = await clients().updateOne({ clientId }, { $set: changes })
-  if (!result.matchedCount) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
-  await audit(c.get('username'), 'client.update', `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}, web=${changes.webAccess}`)
-  return redirectWith(c, '/panel/clients', 'ok', `Cliente ${clientId} guardado.`)
+  if (!result.matchedCount) return redirectWith(c, backTo, 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), 'client.update',
+    `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}, web=${changes.webAccess}, titular=${ownerId?.toHexString() ?? '-'}`)
+  return redirectWith(c, backTo, 'ok', `Cliente ${clientId} guardado.`)
 })

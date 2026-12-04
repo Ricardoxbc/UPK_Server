@@ -81,6 +81,13 @@ y marca en rojo más de uno en modo servidor; detalle en `/panel/clients/:id/mac
 (`expectedVersion`; sin publicadas, `lastVersion`), comparada como **texto exacto** ("1.0" ≠ "1.0.0", a propósito). Mismo 403 para ID y versión (no revela si el ID existe); 5 fallos
 por IP → 429 durante 15 min (en memoria). Cada intento va a `identifications` (365 días) y se ve en *Clientes*.
 
+## Titulares y URIs de Mongo
+`owners` agrupa los clientes de una misma persona (`clients.ownerId`): en *Clientes* sale una fila por titular y su
+página es `/panel/owners/:id` (`ownersPages.tsx`; reusa `ClientRow`/`loadClientStats` de `clientsPages.tsx`).
+El asistente de URI de *Sincronización* arma `mongodb://…@MONGO_PUBLIC_HOST/<base>?authSource=<base>&tls=true` y avisa
+si la URI guardada no tiene `tls=true`, puerto o usa una IP (el Mongo del VPS tiene TLS con el certificado comodín de
+EasyPanel; ver `MONGO_PUBLIC_HOST` en `.env.example`).
+
 ## Probar en local
 Mongo temporal: `mongod --dbpath <tmp> --port 27099` (MongoDB 7 en `C:\Program Files\MongoDB`; el servicio de Windows
 está detenido, no tocarlo). Env en un archivo fuera del repo con `SECURE_COOKIE=false`;

@@ -6,6 +6,7 @@ import { Layout, PANEL_SCRIPT, STYLESHEET } from './layout.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
 import { versionsPages } from './versionsPages.js'
 import { clientsPages } from './clientsPages.js'
+import { ownersPages } from './ownersPages.js'
 import { miscPages } from './miscPages.js'
 import { componentsPages } from './componentsPages.js'
 import { launcherPages } from './launcherPages.js'
@@ -72,6 +73,7 @@ panel.use('*', requireSession)
 panel.get('/', (c) => c.redirect('/panel/versions'))
 panel.route('/versions', versionsPages)
 panel.route('/clients', clientsPages)
+panel.route('/owners', ownersPages)
 panel.route('/components', componentsPages)
 panel.route('/launcher', launcherPages)
 panel.route('/', miscPages)

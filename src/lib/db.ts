@@ -42,6 +42,17 @@ export interface Client {
   telemetry?: boolean
   /** UPK Web puede usar la base de MongoDB de este cliente (ver routes/web.ts). undefined = no. */
   webAccess?: boolean
+  /** Titular (persona) al que pertenece este cliente.id; varios servidores de una persona comparten titular. */
+  ownerId?: ObjectId | null
+}
+
+/** Persona dueña de uno o varios clientes (un cliente.id por empresa o servidor). Solo agrupa en el panel. */
+export interface Owner {
+  _id?: ObjectId
+  name: string
+  phone: string
+  notes: string
+  createdAt: Date
 }
 
 /**
@@ -281,6 +292,7 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('versions').createIndex({ clientIds: 1, state: 1 })
   await d.collection('versions').createIndex({ number: 1 })
   await d.collection('clients').createIndex({ clientId: 1 }, { unique: true })
+  await d.collection('clients').createIndex({ ownerId: 1 })
   await d.collection('reports').createIndex({ clientId: 1, createdAt: -1 })
   // Los reportes caducan solos a los 180 días
   await d.collection('reports').createIndex({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 3600 })
@@ -307,6 +319,7 @@ function collection<T extends object>(name: string): Collection<T> {
 
 export const versions = () => collection<AppVersion>('versions')
 export const clients = () => collection<Client>('clients')
+export const owners = () => collection<Owner>('owners')
 export const reports = () => collection<Report>('reports')
 export const componentPackages = () => collection<ComponentPackage>('componentPackages')
 export const componentReports = () => collection<ComponentReport>('componentReports')
