@@ -58,6 +58,26 @@ const hasPendingVersion = (cl: Client, stats: ClientStats) => {
 }
 
 export const ownerHref = (id: ObjectId) => `/panel/owners/${id.toHexString()}`
+export const syncHref = (clientId: string) => `/panel/components/clients/${encodeURIComponent(clientId)}`
+
+/**
+ * Titulares y clientes sueltos en un solo orden alfabético; los clientes con titular van en su grupo.
+ * Un cliente cuyo titular ya no existe se muestra suelto.
+ */
+export function groupByOwner(list: Client[], ownerList: Owner[]) {
+  const byOwner = new Map(ownerList.map((o) => [o._id!.toHexString(), [] as Client[]]))
+  const loose: Client[] = []
+  for (const cl of list) {
+    const group = cl.ownerId ? byOwner.get(cl.ownerId.toHexString()) : undefined
+    if (group) group.push(cl)
+    else loose.push(cl)
+  }
+  const rows: { key: string; owner?: Owner; members: Client[]; client?: Client }[] = [
+    ...ownerList.map((o) => ({ key: o.name, owner: o, members: byOwner.get(o._id!.toHexString())! })),
+    ...loose.map((cl) => ({ key: cl.clientId, client: cl, members: [] })),
+  ].sort((a, b) => a.key.localeCompare(b.key, 'es', { sensitivity: 'base' }))
+  return rows
+}
 
 /** Fila de un cliente con su formulario; back = página a la que vuelve al guardar. */
 export function ClientRow(props: { cl: Client; stats: ClientStats; owners: Owner[]; back: string }) {
@@ -67,7 +87,8 @@ export function ClientRow(props: { cl: Client; stats: ClientStats; owners: Owner
   const ownerId = cl.ownerId?.toHexString() ?? ''
   return (
     <tr>
-      <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div>{!cl.active && <span class="tag inactive">inactivo</span>}</td>
+      <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div>{!cl.active && <span class="tag inactive">inactivo</span>}
+        <div><a href={syncHref(cl.clientId)}>sincronización</a></div></td>
       <td>{cl.lastVersion ?? '—'} <KindTag kind={stats.kinds.get(cl.clientId) ?? 'unknown'} /></td>
       <td>{next ?? <span class="muted">ninguna</span>}{hasPendingVersion(cl, stats) && <span class="tag mandatory">pendiente</span>}
         <div><a href={`/panel/versions?clientId=${encodeURIComponent(cl.clientId)}`}>ver versiones</a></div></td>
@@ -128,17 +149,7 @@ clientsPages.get('/', async (c) => {
   const ownerList = await owners().find().sort({ name: 1 }).toArray()
   const stats = await loadClientStats(list)
   // Los clientes con titular se muestran dentro de su titular; el resto, sueltos, ordenados todos juntos
-  const byOwner = new Map(ownerList.map((o) => [o._id!.toHexString(), [] as Client[]]))
-  const loose: Client[] = []
-  for (const cl of list) {
-    const group = cl.ownerId ? byOwner.get(cl.ownerId.toHexString()) : undefined
-    if (group) group.push(cl)
-    else loose.push(cl)
-  }
-  const rows: { key: string; owner?: Owner; client?: Client }[] = [
-    ...ownerList.map((o) => ({ key: o.name, owner: o })),
-    ...loose.map((cl) => ({ key: cl.clientId, client: cl })),
-  ].sort((a, b) => a.key.localeCompare(b.key, 'es', { sensitivity: 'base' }))
+  const rows = groupByOwner(list, ownerList)
   const idents = await identifications().find().sort({ createdAt: -1 }).limit(30).toArray()
   const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000)
   const rejected = idents.filter((i) => i.result !== 'ok' && i.createdAt >= weekAgo).length
@@ -154,7 +165,7 @@ clientsPages.get('/', async (c) => {
         <tbody>
           {rows.length === 0 && <tr><td colspan={6} class="muted">Sin clientes todavía.</td></tr>}
           {rows.map((r) => r.owner
-            ? <OwnerRow owner={r.owner} list={byOwner.get(r.owner._id!.toHexString())!} stats={stats} />
+            ? <OwnerRow owner={r.owner} list={r.members} stats={stats} />
             : <ClientRow cl={r.client!} stats={stats} owners={ownerList} back="/panel/clients" />)}
         </tbody>
       </table>      

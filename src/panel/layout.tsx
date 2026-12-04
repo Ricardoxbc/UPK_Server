@@ -36,6 +36,7 @@ table{border-collapse:separate;border-spacing:0;width:100%;margin-bottom:14px;ba
 th,td{border-bottom:1px solid var(--bd);padding:9px 12px;text-align:left;vertical-align:top}
 tbody tr:last-child td{border-bottom:0}tbody tr:hover td{background:var(--surface2)}
 th{background:var(--surface2);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);white-space:nowrap}
+tr.group td{background:var(--surface2)}tr.member td:first-child{padding-left:30px}
 td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 input,select,textarea,button{font:inherit;color:inherit;padding:7px 10px;border:1px solid var(--bd2);border-radius:8px;background:var(--surface)}
 input:focus,select:focus,textarea:focus{outline:2px solid var(--pri-soft);border-color:var(--pri)}
@@ -115,7 +116,7 @@ export function Layout(props: {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>{props.title} · UPK Server</title>
-        <link rel="stylesheet" href="/panel/style.css?v=3" />
+        <link rel="stylesheet" href="/panel/style.css?v=4" />
         <script src="/panel/panel.js?v=5" defer></script>
       </head>
       <body>

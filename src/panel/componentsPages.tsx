@@ -2,8 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { Hono } from 'hono'
 import { ObjectId } from 'mongodb'
 import {
-  audit, clients, componentPackages, componentReports, SYNC_ENV_KEYS, type ComponentState,
+  audit, clients, componentPackages, componentReports, owners, SYNC_ENV_KEYS, type Client, type ComponentState,
 } from '../lib/db.js'
+import { groupByOwner, ownerHref, syncHref } from './clientsPages.js'
 import {
   SERVICE_POLL_SECONDS, cleanSyncEnv, registerComponentPackage, SYNC_MODE_LABEL, SYNC_MODES, syncMode, syncSettings, targetPackage,
   type SyncMode,
@@ -49,7 +50,27 @@ componentsPages.get('/', async (c) => {
     .sort((a, b) => compareVersions(b.number, a.number))
   const latest = packages[0]?.number
   const list = await clients().find().sort({ clientId: 1 }).toArray()
+  const rows = groupByOwner(list, await owners().find().sort({ name: 1 }).toArray())
   const packageNumber = new Map(packages.map((p) => [String(p._id), p.number]))
+  const SyncRow = (props: { cl: Client; member?: boolean }) => {
+    const { cl } = props
+    const s = syncSettings(cl)
+    const wanted = s.packageId ? packageNumber.get(String(s.packageId)) ?? '¿?' : latest
+    return (
+      <tr class={props.member ? 'member' : undefined}>
+        <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div></td>
+        <td>{s.enabled ? <span>activo <span class="muted">({wanted ?? 'sin paquete'}{s.packageId ? '' : ', la más reciente'})</span></span>
+          : <span class="muted">{s.installed ? 'desactivado (instalado)' : 'desinstalado'}</span>}</td>
+        <td><StateTag state={s.status?.state} /> {s.status?.version}
+          {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
+          <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div></td>
+        <td>{s.boundMachine ?? <span class="muted">—</span>}
+          {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
+          {s.lastContact && <div class="muted">{s.lastContact.source === 'service' ? 'servicio' : 'Launcher'}: {formatDate(s.lastContact.at)}</div>}</td>
+        <td><a href={syncHref(cl.clientId)}>Configurar</a></td>
+      </tr>
+    )
+  }
   return c.html(
     <Layout title="Sincronización" username={c.get('username')} active="/panel/components" ok={query(c, 'ok')} error={query(c, 'error')}>
       <h1>Servicio de sincronización (UPK Sync)</h1>
@@ -61,25 +82,19 @@ componentsPages.get('/', async (c) => {
       <table>
         <thead><tr><th>Cliente</th><th>Deseado</th><th>Estado reportado</th><th>Equipo vinculado</th><th></th></tr></thead>
         <tbody>
-          {list.length === 0 && <tr><td colspan={5} class="muted">Sin clientes.</td></tr>}
-          {list.map((cl) => {
-            const s = syncSettings(cl)
-            const wanted = s.packageId ? packageNumber.get(String(s.packageId)) ?? '¿?' : latest
-            return (
-              <tr>
-                <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div></td>
-                <td>{s.enabled ? <span>activo <span class="muted">({wanted ?? 'sin paquete'}{s.packageId ? '' : ', la más reciente'})</span></span>
-                  : <span class="muted">{s.installed ? 'desactivado (instalado)' : 'desinstalado'}</span>}</td>
-                <td><StateTag state={s.status?.state} /> {s.status?.version}
-                  {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
-                  <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div></td>
-                <td>{s.boundMachine ?? <span class="muted">—</span>}
-                  {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
-                  {s.lastContact && <div class="muted">{s.lastContact.source === 'service' ? 'servicio' : 'Launcher'}: {formatDate(s.lastContact.at)}</div>}</td>
-                <td><a href={`/panel/components/clients/${encodeURIComponent(cl.clientId)}`}>Configurar</a></td>
-              </tr>
+          {rows.length === 0 && <tr><td colspan={5} class="muted">Sin clientes.</td></tr>}
+          {rows.map((r) => r.owner
+            ? (
+              <>
+                <tr class="group">
+                  <td colspan={5}><a href={ownerHref(r.owner._id!)}><b>{r.owner.name}</b></a> <span class="tag">titular</span>{' '}
+                    <span class="muted">{r.members.length === 0 ? 'sin clientes'
+                      : `${r.members.filter((cl) => syncSettings(cl).enabled).length} de ${r.members.length} con sincronización activa`}</span></td>
+                </tr>
+                {r.members.map((cl) => <SyncRow cl={cl} member />)}
+              </>
             )
-          })}
+            : <SyncRow cl={r.client!} />)}
         </tbody>
       </table>
 
@@ -165,9 +180,12 @@ componentsPages.get('/clients/:clientId', async (c) => {
   // Usuario de Mongo limitado a la base de este cliente: el script y la URI los arma panel.js en el
   // navegador con la base, la URI y la contraseña del formulario (la contraseña no se envía ni se guarda)
   const mongoUser = `upk_${clientId}`.replace(/[^A-Za-z0-9_-]/g, '_')
+  const owner = cl.ownerId ? await owners().findOne({ _id: cl.ownerId }) : null
   return c.html(
     <Layout title={`Sincronización · ${clientId}`} username={c.get('username')} active="/panel/components" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <p><a href="/panel/components">← Sincronización</a></p>
+      <p class="actions"><a href="/panel/components">← Sincronización</a>
+        {owner && <a href={ownerHref(owner._id!)}>Titular: {owner.name}</a>}
+        <a href="/panel/clients">Clientes</a></p>
       <h1>{clientId} <span class="muted">{cl.name}</span></h1>
       {!cl.active && <div class="msg err">El cliente está inactivo: su Launcher desinstalará el servicio.</div>}
 
