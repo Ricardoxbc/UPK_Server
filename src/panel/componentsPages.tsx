@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { ObjectId } from 'mongodb'
 import {
   audit, clients, componentPackages, componentReports, owners, SYNC_ENV_KEYS, type Client, type ComponentState,
+  type ReportedComponent,
 } from '../lib/db.js'
 import { groupByOwner, ownerHref, syncHref } from './clientsPages.js'
 import {
@@ -11,6 +12,7 @@ import {
 } from '../lib/components.js'
 import type { SyncServiceSettings } from '../lib/db.js'
 import { ValidationError } from '../lib/releases.js'
+import { cleanDisabledCommands, currentRunner, runnerCandidates, setRunner } from '../lib/webCommands.js'
 import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
 import { config } from '../lib/config.js'
@@ -22,6 +24,10 @@ import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './
  * con qué configuración y qué reportó su Launcher. Lo aplica solo el Launcher en modo servidor.
  */
 export const componentsPages = new Hono<PanelEnv>()
+
+const COMPONENT_LABEL: Record<ReportedComponent, string> = {
+  syncService: 'UPK Sync', webCommands: 'Órdenes web',
+}
 
 const STATE_LABEL: Record<ComponentState, string> = {
   running: 'en ejecución', stopped: 'detenido', uninstalled: 'desinstalado', failed: 'con error',
@@ -52,6 +58,8 @@ componentsPages.get('/', async (c) => {
   const list = await clients().find().sort({ clientId: 1 }).toArray()
   const rows = groupByOwner(list, await owners().find().sort({ name: 1 }).toArray())
   const packageNumber = new Map(packages.map((p) => [String(p._id), p.number]))
+  const runner = await currentRunner()
+  const candidates = await runnerCandidates()
   const SyncRow = (props: { cl: Client; member?: boolean }) => {
     const { cl } = props
     const s = syncSettings(cl)
@@ -63,7 +71,8 @@ componentsPages.get('/', async (c) => {
           : <span class="muted">{s.installed ? 'desactivado (instalado)' : 'desinstalado'}</span>}</td>
         <td><StateTag state={s.status?.state} /> {s.status?.version}
           {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
-          <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div></td>
+          <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div>
+          {cl.webCommandsStatus && <div class="muted">Órdenes web en segundo plano: <StateTag state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}</div>}</td>
         <td>{s.boundMachine ?? <span class="muted">—</span>}
           {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
           {s.lastContact && <div class="muted">{s.lastContact.source === 'service' ? 'servicio' : 'Launcher'}: {formatDate(s.lastContact.at)}</div>}</td>
@@ -97,6 +106,29 @@ componentsPages.get('/', async (c) => {
             : <SyncRow cl={r.client!} />)}
         </tbody>
       </table>
+
+      <h2>Órdenes de UPK Web en segundo plano</h2>
+      <p class="muted">Para clientes cuya app <b>no trae</b> el procesador de órdenes web (versiones viejas o personalizadas):
+        el Launcher del equipo servidor ejecuta, sin ventanas y en el PM2 de UPK Sync, el app.jar de la versión general elegida
+        aquí. No reemplaza la app del cliente. Solo corre con <b>Acceso web</b> y la sincronización activos; si la app del
+        cliente ya trae el procesador (manifest <code>UPK-Web-Commands</code>), el Launcher no lo usa.</p>
+      <form class="grid box" method="post" action="/panel/components/web-runner"
+        onsubmit="return confirm('Los Launcher de todos los clientes con órdenes web cuya app no trae el procesador descargarán y ejecutarán esta versión en segundo plano. ¿Continuar?')">
+        <label>Versión general</label>
+        <div>
+          <select name="versionId">
+            <option value="" selected={!runner}>Ninguna (no se ejecuta en segundo plano)</option>
+            {candidates.map((v) => (
+              <option value={String(v._id)} selected={!!runner && runner._id!.equals(v._id!)}>
+                {v.number}{v.isGlobal ? ' · global' : ''} · protocolo {v.webCommandsProtocol}{v.state === 'draft' ? ' · borrador' : ''}
+              </option>
+            ))}
+          </select>
+          <div class="muted">Solo aparecen las versiones cuyo jar trae el procesador. Elegir otra actualiza el procesador de
+            todos esos clientes (no su app). {candidates.length === 0 && 'Ninguna versión subida trae el procesador todavía.'}</div>
+        </div>
+        <span></span><div><button class="primary">Guardar</button></div>
+      </form>
 
       <h2>Paquetes</h2>
       <p class="muted">Se generan con <code>npm run pack</code> en el proyecto del servicio y se publican con
@@ -146,6 +178,21 @@ componentsPages.post('/new', async (c) => {
     return redirectWith(c, '/panel/components', 'ok', `Paquete ${p.number} subido.`)
   } catch (e) {
     if (!(e instanceof ValidationError || e instanceof UploadError)) console.error('Error al subir paquete:', e)
+    return redirectWith(c, '/panel/components', 'error', errorMessage(e))
+  }
+})
+
+componentsPages.post('/web-runner', async (c) => {
+  const form = await c.req.parseBody()
+  const raw = String(form.versionId ?? '')
+  const versionId = raw ? toObjectId(raw) : null
+  if (raw && !versionId) return redirectWith(c, '/panel/components', 'error', 'Versión no válida')
+  try {
+    const v = await setRunner(versionId, c.get('username'))
+    return redirectWith(c, '/panel/components', 'ok', v
+      ? `Versión ${v.number} elegida para las órdenes web en segundo plano. Se aplica en ~1 minuto en los equipos con el servicio en línea.`
+      : 'Sin versión: los Launcher detendrán el procesador en segundo plano.')
+  } catch (e) {
     return redirectWith(c, '/panel/components', 'error', errorMessage(e))
   }
 })
@@ -310,14 +357,37 @@ componentsPages.get('/clients/:clientId', async (c) => {
       <p class="muted">Borra <code>sync_state.db</code>, <code>-wal</code> y <code>-shm</code> en el equipo servidor: el servicio
         olvida lo que ya envió y vuelve a sincronizar todo. Úselo si MongoDB quedó desalineado o se vació.</p>
 
+      <h2>Órdenes de UPK Web</h2>
+      <div class="box">
+        <p>{cl.webAccess === true && s.enabled
+          ? <span>Acceso web <b>activo</b>.</span>
+          : <span class="muted">Acceso web inactivo: se activa en <a href="/panel/clients">Clientes</a> (casilla <i>Acceso web</i>)
+              y requiere la sincronización activa.</span>}
+          {' '}Procesador en segundo plano: {cl.webCommandsStatus
+            ? <span><StateTag state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}
+                <span class="muted"> · {formatDate(cl.webCommandsStatus.reportedAt)}</span></span>
+            : <span class="muted">sin reporte (la app lo trae o aún no se aplicó)</span>}</p>
+        <form class="grid" method="post" action={`${base}/web-commands`}>
+          <label>Órdenes desactivadas</label>
+          <div>
+            <textarea name="disabledCommands" rows={3} spellcheck={false} style="width:100%"
+              placeholder="Categoria, CuentaPorCobrar:generic, Venta:return">{(cl.webDisabledCommands ?? []).join(', ')}</textarea>
+            <div class="muted">Acciones que este negocio no puede hacer desde la web (p. ej. funciones bloqueadas en su versión
+              personalizada): <code>Entidad</code> para todas las de esa entidad o <code>Entidad:tipo</code> para una sola. La app las
+              rechaza sin tocar su base. Se aplica en ~1 minuto si el servicio está en línea.</div>
+          </div>
+          <span></span><div><button class="primary">Guardar</button></div>
+        </form>
+      </div>
+
       <h2>Reportes del Launcher</h2>
       <table>
-        <thead><tr><th>Fecha</th><th>Equipo</th><th>Estado</th><th>Versión</th><th>Detalle</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Componente</th><th>Equipo</th><th>Estado</th><th>Versión</th><th>Detalle</th></tr></thead>
         <tbody>
-          {history.length === 0 && <tr><td colspan={5} class="muted">Sin reportes.</td></tr>}
+          {history.length === 0 && <tr><td colspan={6} class="muted">Sin reportes.</td></tr>}
           {history.map((r) => (
             <tr>
-              <td>{formatDate(r.createdAt)}</td><td>{r.machine}</td><td><StateTag state={r.state} /></td>
+              <td>{formatDate(r.createdAt)}</td><td>{COMPONENT_LABEL[r.component] ?? r.component}</td><td>{r.machine}</td><td><StateTag state={r.state} /></td>
               <td>{r.version}</td><td class="muted"><pre>{r.detail}</pre></td>
             </tr>
           ))}
@@ -359,6 +429,24 @@ componentsPages.post('/clients/:clientId', async (c) => {
     disabled: `Guardado: desactivado (sin credenciales, sigue instalado). ${when}`,
     uninstalled: 'Guardado: desinstalado. El servicio se detiene y se borra en ~1 minuto si está en línea; si no, en el próximo inicio del sistema.',
   }[mode])
+})
+
+componentsPages.post('/clients/:clientId/web-commands', async (c) => {
+  const clientId = c.req.param('clientId')
+  const base = `/panel/components/clients/${encodeURIComponent(clientId)}`
+  const form = await c.req.parseBody()
+  let disabled: string[]
+  try {
+    disabled = cleanDisabledCommands(String(form.disabledCommands ?? ''))
+  } catch (e) {
+    return redirectWith(c, base, 'error', errorMessage(e))
+  }
+  const result = await clients().updateOne({ clientId }, { $set: { webDisabledCommands: disabled } })
+  if (!result.matchedCount) return redirectWith(c, '/panel/components', 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), 'webCommands.disabled', `${clientId}: ${disabled.join(', ') || 'ninguna'}`)
+  return redirectWith(c, base, 'ok', disabled.length
+    ? `Órdenes desactivadas: ${disabled.join(', ')}. Se aplica en ~1 minuto si el servicio está en línea.`
+    : 'Ninguna orden desactivada.')
 })
 
 /** Prueba del webhook guardado: mismo formato que envía el servicio, con event "test". */

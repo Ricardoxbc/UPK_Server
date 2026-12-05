@@ -24,6 +24,11 @@ export interface AppVersion {
   createdAt: Date
   createdBy: string
   publishedAt: Date | null
+  /**
+   * Protocolo de órdenes web que trae el jar (atributo UPK-Web-Commands del manifest): null = no trae el
+   * procesador. undefined = versión subida antes de registrarlo (se lee del jar la primera vez que hace falta).
+   */
+  webCommandsProtocol?: number | null
 }
 
 export interface Client {
@@ -44,6 +49,13 @@ export interface Client {
   webAccess?: boolean
   /** Titular (persona) al que pertenece este cliente.id; varios servidores de una persona comparten titular. */
   ownerId?: ObjectId | null
+  /**
+   * Órdenes de UPK Web que este negocio no permite ("Entidad" o "Entidad:tipo"), p. ej. funciones bloqueadas en
+   * su versión personalizada. La app las rechaza sin tocar su base.
+   */
+  webDisabledCommands?: string[]
+  /** Último estado reportado del procesador de órdenes web en segundo plano (si la app no lo trae). */
+  webCommandsStatus?: ComponentStatus | null
 }
 
 /** Persona dueña de uno o varios clientes (un cliente.id por empresa o servidor). Solo agrupa en el panel. */
@@ -107,6 +119,19 @@ export interface LauncherSettings {
   updatedBy: string
 }
 
+/**
+ * Versión general de la app que el Launcher ejecuta en segundo plano para procesar las órdenes de UPK Web
+ * cuando la app del cliente no trae el procesador (documento único _id="webCommandsRunner" en settings).
+ * Se elige a mano en el panel: nunca se toma sola la más reciente.
+ */
+export interface WebCommandsRunnerSettings {
+  _id: 'webCommandsRunner'
+  /** null = ninguna: los Launcher no ejecutan el procesador en segundo plano. */
+  versionId: ObjectId | null
+  updatedAt: Date
+  updatedBy: string
+}
+
 /** Enlace público temporal para descargar el Launcher actual (soporte / instalación manual). */
 export interface LauncherLink {
   _id?: ObjectId
@@ -147,6 +172,10 @@ export interface ComponentPackage {
 /** Variables de entorno que el Launcher escribe en el .env del servicio de sincronización. */
 export const SYNC_ENV_KEYS = ['UPK_MONGODB_URI', 'UPK_MONGODB_DB', 'UPK_WEBHOOK_URL', 'SYNC_CRON'] as const
 export type SyncEnvKey = (typeof SYNC_ENV_KEYS)[number]
+
+/** Componentes que reporta el Launcher a /components/report (paquetes + procesador de órdenes web). */
+export const REPORTED_COMPONENTS = ['syncService', 'webCommands'] as const
+export type ReportedComponent = (typeof REPORTED_COMPONENTS)[number]
 
 export const COMPONENT_STATES = ['running', 'stopped', 'uninstalled', 'failed'] as const
 export type ComponentState = (typeof COMPONENT_STATES)[number]
@@ -223,7 +252,7 @@ export interface Report {
 export interface ComponentReport {
   _id?: ObjectId
   clientId: string
-  component: ComponentName
+  component: ReportedComponent
   machine: string
   state: ComponentState
   version: string
@@ -331,6 +360,7 @@ export const auditLog = () => collection<AuditEntry>('auditLog')
 export const launcherReleases = () => collection<LauncherRelease>('launcherReleases')
 export const launcherLinks = () => collection<LauncherLink>('launcherLinks')
 export const settings = () => collection<LauncherSettings>('settings')
+export const runnerSettings = () => collection<WebCommandsRunnerSettings>('settings')
 
 export async function audit(username: string, action: string, detail = ''): Promise<void> {
   await auditLog().insertOne({ username, action, detail, createdAt: new Date() })

@@ -3,12 +3,13 @@ import { rm } from 'node:fs/promises'
 import { ObjectId } from 'mongodb'
 import {
   audit, clients, componentPackages, COMPONENT_NAMES, SYNC_ENV_KEYS,
-  type Client, type ComponentName, type ComponentPackage, type SyncEnvKey, type SyncServiceSettings,
+  type AppVersion, type Client, type ComponentName, type ComponentPackage, type SyncEnvKey, type SyncServiceSettings,
 } from './db.js'
 import { field, looksLikeJar, storeComponentFile, type JarUpload } from './storage.js'
 import { verifySignature } from './signature.js'
 import { ValidationError } from './releases.js'
 import { isValidVersion, maxVersion } from './version.js'
+import { currentRunner } from './webCommands.js'
 
 /**
  * Registra un paquete de componente subido (por el panel o por `Firmador publicar-componente`).
@@ -165,7 +166,7 @@ export interface ComponentsResponse {
    * Órdenes de edición de UPK Web: el Launcher (modo servidor) activa o desactiva el procesador de la app
    * (preferencias _web_comandos_, _mongo_uri_, _mongo_db_). Solo con acceso web y la base configurada.
    */
-  webCommands: { enabled: boolean; mongoUri?: string; mongoDb?: string }
+  webCommands: WebCommandsResponse
   syncService: {
     /** Instalado (nombre de siempre: los Launcher anteriores instalan o desinstalan según este campo). */
     enabled: boolean
@@ -185,25 +186,57 @@ export interface ComponentsResponse {
   }
 }
 
+export interface WebCommandsResponse {
+  enabled: boolean
+  mongoUri?: string
+  mongoDb?: string
+  /** Órdenes que este negocio no permite ("Entidad" o "Entidad:tipo"): preferencia _web_comandos_desactivados_. */
+  disabledCommands?: string[]
+  /**
+   * Versión general que el Launcher ejecuta en segundo plano si la app instalada no trae el procesador
+   * (manifest sin UPK-Web-Commands). Sin elegir en el panel no se envía.
+   */
+  runner?: { version: string; downloadUrl: string; sha256: string; signature: string; size: number }
+}
+
 /** Estado deseado del procesador de órdenes web de la app (ver ComponentsResponse.webCommands). */
-export function webCommandsFor(client: Client, settings: SyncServiceSettings): ComponentsResponse['webCommands'] {
+export function webCommandsFor(
+  client: Client,
+  settings: SyncServiceSettings,
+  runner: AppVersion | null = null,
+  runnerUrl?: (v: AppVersion) => string,
+): WebCommandsResponse {
   const mongoUri = settings.env.UPK_MONGODB_URI?.trim()
   const mongoDb = settings.env.UPK_MONGODB_DB?.trim()
   if (!client.active || client.webAccess !== true || !settings.enabled || !mongoUri || !mongoDb) return { enabled: false }
-  return { enabled: true, mongoUri, mongoDb }
+  return {
+    enabled: true,
+    mongoUri,
+    mongoDb,
+    disabledCommands: client.webDisabledCommands ?? [],
+    ...(runner && runnerUrl ? {
+      runner: {
+        version: runner.number, downloadUrl: runnerUrl(runner), sha256: runner.sha256, signature: runner.signature, size: runner.size,
+      },
+    } : {}),
+  }
 }
 
 export async function computeComponents(
   client: Client,
   downloadUrl: (p: ComponentPackage) => string,
+  runnerUrl?: (v: AppVersion) => string,
 ): Promise<ComponentsResponse> {
   const settings = syncSettings(client)
-  const webCommands = webCommandsFor(client, settings)
+  const webCommands = webCommandsFor(client, settings, runnerUrl ? await currentRunner() : null, runnerUrl)
   const mode: SyncMode = client.active ? syncMode(settings) : 'uninstalled'
   const done = (syncService: ComponentsResponse['syncService']): ComponentsResponse => {
-    // La URL de descarga no entra en la huella (lleva parámetros que no son parte del estado)
+    // Las URL de descarga no entran en la huella (llevan parámetros que no son parte del estado)
     const { downloadUrl: _url, ...stable } = syncService
-    const revision = createHash('sha256').update(stableJson({ webCommands, syncService: stable })).digest('hex').slice(0, 32)
+    const stableWeb = webCommands.runner
+      ? { ...webCommands, runner: { ...webCommands.runner, downloadUrl: undefined } }
+      : webCommands
+    const revision = createHash('sha256').update(stableJson({ webCommands: stableWeb, syncService: stable })).digest('hex').slice(0, 32)
     return { clientId: client.clientId, revision, pollSeconds: SERVICE_POLL_SECONDS, webCommands, syncService }
   }
   if (mode === 'uninstalled') return done({ enabled: false, installed: false, active: false })

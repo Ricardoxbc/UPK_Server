@@ -110,3 +110,16 @@ sesión para conectarse con el usuario de Mongo de ese cliente.
 `/api/v1/components` incluye además `webCommands: {enabled, mongoUri?, mongoDb?}` (`webCommandsFor` en `lib/components.ts`:
 activo + `webAccess` + sincronización activada + URI y base): el Launcher del equipo servidor lo copia a las preferencias de
 la app (`_web_comandos_`, `_mongo_uri_`, `_mongo_db_`) para encender o apagar su procesador de órdenes.
+
+## Órdenes web en segundo plano (`src/lib/webCommands.ts`)
+Para clientes cuya app no trae el procesador (versiones viejas o personalizadas), el Launcher ejecuta el app.jar de una
+versión general con `comandosweb.HeadlessRunner` en el pm2 de UPK Sync (ver `WebCommandsService` del Launcher).
+- La versión se **elige a mano** en *Sincronización* (`settings._id=webCommandsRunner`, `versionId`): nunca la más reciente
+  sola (`isGlobal` no decide entregas). Solo valen versiones no retiradas cuyo manifest trae `UPK-Web-Commands`
+  (`versions.webCommandsProtocol`, se guarda al subir; en las anteriores se lee del jar la primera vez y se guarda, también null).
+- `/components` → `webCommands.disabledCommands` (`clients.webDisabledCommands`, editable en la página del cliente en
+  Sincronización; formato `Entidad` o `Entidad:tipo`) y `webCommands.runner` {version, downloadUrl, sha256, signature, size}
+  solo con las órdenes web activas. La URL de descarga no entra en `revision`.
+- Descarga `GET /api/v1/components/runner/:versionId` (X-Client-Key; solo la versión elegida hoy y con órdenes web activas).
+- `/components/report` acepta `component: webCommands` → `clients.webCommandsStatus` y `componentReports`.
+- El Launcher decide si hace falta (app.jar sin `UPK-Web-Commands`); el servidor envía `runner` a todos los que tienen web.

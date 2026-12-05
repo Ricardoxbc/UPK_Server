@@ -69,7 +69,8 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
       throw new ValidationError('Para publicar, seleccione al menos un cliente')
     }
     if (!(await looksLikeJar(tempPath))) throw new ValidationError('El archivo no es un jar')
-    const manifestVersion = await jarImplementationVersion(tempPath)
+    const manifest = await jarManifest(tempPath)
+    const manifestVersion = manifest['Implementation-Version']?.trim() || null
     if (manifestVersion && compareVersions(manifestVersion, number) !== 0) {
       // Los Launcher anteriores a 2026-11-30 toman la versión del manifest al iniciar: con otro número
       // el equipo consultaría siempre con la vieja y descargaría la misma en cada inicio.
@@ -100,6 +101,7 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
       createdAt: new Date(),
       createdBy: username,
       publishedAt: publish ? new Date() : null,
+      webCommandsProtocol: parseWebCommandsProtocol(manifest),
     }
     await versions().insertOne(version)
     await audit(username, 'version.upload',
@@ -110,18 +112,27 @@ export async function registerVersion(upload: JarUpload, username: string): Prom
   }
 }
 
-/** Implementation-Version del manifest del jar; null si no la trae o no se puede leer. */
-async function jarImplementationVersion(path: string): Promise<string | null> {
+/** Atributos principales del manifest del jar; vacío si no lo trae o no se puede leer. */
+export async function jarManifest(path: string): Promise<Record<string, string>> {
   let zip: ZipReader | null = null
   try {
     zip = await ZipReader.open(path)
     const bytes = await zip.read('META-INF/MANIFEST.MF')
-    return bytes ? parseManifest(bytes.toString('utf8'))['Implementation-Version']?.trim() || null : null
+    return bytes ? parseManifest(bytes.toString('utf8')) : {}
   } catch {
-    return null
+    return {}
   } finally {
     await zip?.close()
   }
+}
+
+/** Atributo del manifest con el que la app declara que trae el procesador de órdenes de UPK Web. */
+export const WEB_COMMANDS_MANIFEST_ATTRIBUTE = 'UPK-Web-Commands'
+
+/** Protocolo de órdenes web del manifest (entero positivo), o null si la app no trae el procesador. */
+export function parseWebCommandsProtocol(manifest: Record<string, string>): number | null {
+  const raw = manifest[WEB_COMMANDS_MANIFEST_ATTRIBUTE]?.trim() ?? ''
+  return /^\d{1,4}$/.test(raw) && Number(raw) > 0 ? Number(raw) : null
 }
 
 /** Respuesta JSON que entiende el Launcher (UpdateResponse). */

@@ -7,9 +7,11 @@ import { config } from '../lib/config.js'
 import {
   audit, clientMachines, clients, componentPackages, componentReports, identifications, launcherLinks, launcherReleases,
   reports, versions,
-  COMPONENT_STATES, REPORT_RESULTS, type Client, type ComponentState, type IdentifyResult, type ReportResult,
+  COMPONENT_STATES, REPORT_RESULTS, REPORTED_COMPONENTS,
+  type Client, type ComponentState, type IdentifyResult, type ReportedComponent, type ReportResult,
 } from '../lib/db.js'
-import { checkClientKey, computeComponents, isValidClientKey, syncSettings } from '../lib/components.js'
+import { checkClientKey, computeComponents, isValidClientKey, syncSettings, webCommandsFor } from '../lib/components.js'
+import { currentRunner } from '../lib/webCommands.js'
 import { computeUpdate, touchClient } from '../lib/releases.js'
 import { checkDownloadSignature, hashLinkToken, launcherOffer } from '../lib/launcher.js'
 import { isValidClientId, maxVersion } from '../lib/version.js'
@@ -366,7 +368,8 @@ publicRoutes.get('/components', async (c) => {
   if ('error' in auth) return auth.error
   const base = publicBaseUrl(c)
   const response = await computeComponents(auth.client,
-    (p) => `${base}/api/v1/components/downloads/${p._id!.toHexString()}?clientId=${encodeURIComponent(clientId)}`)
+    (p) => `${base}/api/v1/components/downloads/${p._id!.toHexString()}?clientId=${encodeURIComponent(clientId)}`,
+    (v) => `${base}/api/v1/components/runner/${v._id!.toHexString()}?clientId=${encodeURIComponent(clientId)}`)
   c.header('Cache-Control', 'no-store')
   return c.json(response)
 })
@@ -385,6 +388,21 @@ publicRoutes.get('/components/downloads/:packageId', async (c) => {
     'application/zip', `${pkg.component}-${pkg.number}.zip`)
 })
 
+/**
+ * Descarga del app.jar general para el procesador de órdenes web en segundo plano: solo para el Launcher
+ * vinculado de un cliente con las órdenes web activas, y solo la versión elegida hoy en el panel.
+ */
+publicRoutes.get('/components/runner/:versionId', async (c) => {
+  const clientId = text(c.req.query('clientId'), 60)
+  const auth = await authorizeComponents(c, clientId, '')
+  if ('error' in auth) return auth.error
+  const id = parseObjectId(c.req.param('versionId'))
+  const runner = id && webCommandsFor(auth.client, syncSettings(auth.client)).enabled ? await currentRunner() : null
+  if (!runner || !runner._id!.equals(id!)) return c.json({ error: 'Versión no disponible para este cliente' }, 404)
+  return sendFile(c, absolutePath(runner.path), runner.size, `la versión ${runner.number}`,
+    'application/java-archive', `app-${runner.number}.jar`)
+})
+
 /** Estado del componente tras cada revisión del Launcher. */
 publicRoutes.post('/components/report', async (c) => {
   let body: Record<string, unknown>
@@ -400,14 +418,21 @@ publicRoutes.post('/components/report', async (c) => {
   const auth = await authorizeComponents(c, clientId, machine)
   if ('error' in auth) return auth.error
   const state = text(body.state, 20) as ComponentState
-  if (text(body.component, 40) !== 'syncService' || !COMPONENT_STATES.includes(state)) {
-    return c.json({ error: `Campos requeridos: component=syncService y state (${COMPONENT_STATES.join('/')})` }, 400)
+  const component = text(body.component, 40) as ReportedComponent
+  if (!REPORTED_COMPONENTS.includes(component) || !COMPONENT_STATES.includes(state)) {
+    return c.json({
+      error: `Campos requeridos: component (${REPORTED_COMPONENTS.join('/')}) y state (${COMPONENT_STATES.join('/')})`,
+    }, 400)
   }
   const status = { state, version: text(body.version, 40), machine, detail: text(body.detail, 1000), reportedAt: new Date() }
   await componentReports().insertOne({
-    clientId, component: 'syncService', machine, state, version: status.version, detail: status.detail,
+    clientId, component, machine, state, version: status.version, detail: status.detail,
     ip: clientIp(c), createdAt: status.reportedAt,
   })
+  if (component === 'webCommands') {
+    await clients().updateOne({ clientId }, { $set: { webCommandsStatus: status } })
+    return c.json({ ok: true })
+  }
   await clients().updateOne({ clientId }, { $set: { 'syncService.status': status } })
   // Reinicio del estado confirmado: solo si es el mismo que está pendiente (no uno pedido después)
   const resetId = text(body.resetId, 40)
