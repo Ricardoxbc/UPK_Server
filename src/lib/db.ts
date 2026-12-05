@@ -56,6 +56,42 @@ export interface Client {
   webDisabledCommands?: string[]
   /** Último estado reportado del procesador de órdenes web en segundo plano (si la app no lo trae). */
   webCommandsStatus?: ComponentStatus | null
+  /** Último ciclo de notificaciones push de este negocio (lib/pushNotifications.ts). */
+  pushStatus?: PushStatus
+}
+
+export interface PushStatus {
+  lastRunAt: Date
+  /** Último ciclo que envió algo (no cambia en los ciclos sin novedades). */
+  lastSentAt: Date | null
+  /** Dispositivos suscritos en la base del negocio. */
+  subscriptions: number
+  /** Del último ciclo que envió algo. */
+  sent: number
+  failed: number
+  error: string | null
+}
+
+/**
+ * Lo ya avisado por push a un negocio (_id = clientId), para enviar solo lo nuevo. Cada clave guarda cuándo se
+ * avisó: lo que deja de estar (producto repuesto, deuda pagada) se olvida a las 24 h, así un producto que entra y
+ * sale de cero no avisa en cada ciclo.
+ */
+export interface PushState {
+  _id: string
+  outOfStock: PushStateEntry[]
+  payables: PushStateEntry[]
+  receivables: PushStateEntry[]
+  /** La app (procesador de órdenes) estaba sin responder en el último ciclo. */
+  appDown: boolean
+  updatedAt: Date
+}
+
+export interface PushStateEntry {
+  /** Clave del elemento (producto `className:id_local`, deuda o cuenta `id_local`). */
+  k: string
+  /** Cuándo se vio por última vez (ms). */
+  t: number
 }
 
 /** Persona dueña de uno o varios clientes (un cliente.id por empresa o servidor). Solo agrupa en el panel. */
@@ -361,6 +397,7 @@ export const launcherReleases = () => collection<LauncherRelease>('launcherRelea
 export const launcherLinks = () => collection<LauncherLink>('launcherLinks')
 export const settings = () => collection<LauncherSettings>('settings')
 export const runnerSettings = () => collection<WebCommandsRunnerSettings>('settings')
+export const pushStates = () => collection<PushState>('pushStates')
 
 export async function audit(username: string, action: string, detail = ''): Promise<void> {
   await auditLog().insertOne({ username, action, detail, createdAt: new Date() })

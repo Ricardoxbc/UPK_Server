@@ -41,6 +41,23 @@ export const config = {
    * (ej. mongo.xxxx.easypanel.host:3030). El asistente del panel arma las URIs con él y tls=true.
    */
   mongoPublicHost: process.env.MONGO_PUBLIC_HOST?.trim() || null,
+  /**
+   * Notificaciones push de UPK Web (lib/pushNotifications.ts). Sin las dos claves VAPID no se envía nada.
+   * La pública es la misma NEXT_PUBLIC_VAPID_PUBLIC_KEY de UPK Web.
+   */
+  push: {
+    vapid: process.env.VAPID_PUBLIC_KEY?.trim() && process.env.VAPID_PRIVATE_KEY?.trim()
+      ? {
+        publicKey: process.env.VAPID_PUBLIC_KEY.trim(),
+        privateKey: process.env.VAPID_PRIVATE_KEY.trim(),
+        subject: process.env.VAPID_SUBJECT?.trim() || 'https://upk-web.vercel.app',
+      }
+      : null,
+    /** Minutos entre revisiones de los negocios. */
+    intervalMinutes: Math.max(1, Number(process.env.PUSH_INTERVAL_MINUTES ?? 10) || 10),
+    /** Zona horaria de los negocios: horario de silencio (21:00 a 7:00) y "hoy" de las deudas vencidas. */
+    timeZone: process.env.PUSH_TIMEZONE?.trim() || 'America/Caracas',
+  },
 }
 
 if (config.webApiToken !== null && config.webApiToken.length < 32) {

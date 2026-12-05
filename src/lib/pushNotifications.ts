@@ -1,0 +1,377 @@
+import type { KeyObject } from 'node:crypto'
+import { MongoClient, type Db, type Document } from 'mongodb'
+import { config } from './config.js'
+import { clients, pushStates, type Client, type PushState, type PushStateEntry } from './db.js'
+import { syncSettings, webCommandsFor } from './components.js'
+import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, type VapidKeys } from './webPush.js'
+
+/*
+ * Notificaciones push de UPK Web. Cada PUSH_INTERVAL_MINUTES (10) revisa, uno por uno, los negocios con acceso web y
+ * sincronización activa: abre su base de MongoDB (la copia de UPK Sync), mira si hay dispositivos suscritos
+ * (pushSubscriptions, las escribe UPK Web) y avisa solo de lo nuevo desde la última revisión (pushStates):
+ *   - outOfStock: productos que se agotaron (todos los usuarios).
+ *   - payables: deudas con proveedores que vencieron (administradores).
+ *   - receivables: cuentas por cobrar cuyo plazo venció (administradores).
+ *   - appDown: la app del negocio dejó de procesar las órdenes web (administradores).
+ * Los `kinds` son los mismos de UPK Web (src/lib/pushKinds.ts): si se agrega uno allá, agregarlo aquí.
+ *
+ * Horario de silencio de 21:00 a 7:00 (PUSH_TIMEZONE): no se envía ni se marca nada como avisado, así la primera
+ * revisión de las 7:00 resume lo acumulado. La primera revisión de un negocio solo guarda lo que hay (no avisa de
+ * todo lo que ya estaba agotado o vencido).
+ */
+
+export type PushKind = 'outOfStock' | 'payables' | 'receivables' | 'appDown'
+const ADMIN_ONLY: Record<PushKind, boolean> = { outOfStock: false, payables: true, receivables: true, appDown: true }
+
+const QUIET_FROM = 21
+const QUIET_TO = 7
+/** Sin latido del procesador durante este tiempo = la app no responde (UPK Web lo marca a los 90 s; aquí con margen). */
+const APP_DOWN_MS = 15 * 60_000
+/** Lo que deja de estar agotado o vencido se olvida 24 h después de verlo por última vez. */
+const FORGET_MS = 24 * 3600_000
+/** Tope de elementos leídos por revisión (una base anormal no debe llenar la memoria). */
+const MAX_ITEMS = 5000
+const DAY_MS = 86_400_000
+
+interface SubscriptionDoc extends PushSubscriptionKeys {
+  isAdmin?: boolean
+  kinds?: Partial<Record<PushKind, boolean>>
+}
+
+export interface PushMessage {
+  kind: PushKind | 'test'
+  title: string
+  body: string
+  url: string
+  tag: string
+  level: 'error' | 'warning' | 'info'
+}
+
+interface Item {
+  key: string
+  label: string
+}
+
+interface Snapshot {
+  outOfStock: Item[]
+  payables: Item[]
+  receivables: Item[]
+  /** null = la app no tiene procesador de órdenes (nunca dejó latido): no se avisa. */
+  appDown: boolean | null
+}
+
+let vapid: { keys: VapidKeys; key: KeyObject } | null = null
+let timer: NodeJS.Timeout | null = null
+let running = false
+
+/** Arranca las revisiones periódicas. Sin claves VAPID no hace nada. */
+export function startPushNotifications(): void {
+  if (!config.push.vapid) {
+    console.log('[push] Sin VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY: las notificaciones push están desactivadas.')
+    return
+  }
+  vapid = { keys: config.push.vapid, key: vapidKeyObject(config.push.vapid) }
+  const every = config.push.intervalMinutes * 60_000
+  // La primera, un minuto después de arrancar (no compite con el arranque)
+  setTimeout(() => void runCycle(), 60_000).unref()
+  timer = setInterval(() => void runCycle(), every)
+  timer.unref()
+  console.log(`[push] Notificaciones push cada ${config.push.intervalMinutes} min (zona ${config.push.timeZone}).`)
+}
+
+export function stopPushNotifications(): void {
+  if (timer) clearInterval(timer)
+  timer = null
+}
+
+/** Hora (0-23) y fecha YYYY-MM-DD en la zona de los negocios. */
+export function localClock(now: Date, timeZone = config.push.timeZone): { hour: number; day: string } {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now).map((p) => [p.type, p.value]))
+  return { hour: Number(parts.hour), day: `${parts.year}-${parts.month}-${parts.day}` }
+}
+
+export function isQuietHour(hour: number): boolean {
+  return hour >= QUIET_FROM || hour < QUIET_TO
+}
+
+/** Una revisión de todos los negocios. No se solapa con la anterior si esta tarda. */
+export async function runCycle(now = new Date()): Promise<void> {
+  if (running || !vapid) return
+  running = true
+  const started = Date.now()
+  let checked = 0
+  let sent = 0
+  try {
+    const list = await clients().find(
+      { active: true, webAccess: true },
+      { projection: { clientId: 1, name: 1, active: 1, webAccess: 1, syncService: 1 } },
+    ).toArray()
+    for (const client of list) {
+      const web = webCommandsFor(client, syncSettings(client))
+      if (!web.enabled || !web.mongoUri || !web.mongoDb) continue
+      checked++
+      sent += await checkClient(client, web.mongoUri, web.mongoDb, now)
+    }
+  } catch (e) {
+    console.error('[push] Error en la revisión:', e instanceof Error ? e.message : e)
+  } finally {
+    running = false
+  }
+  if (checked > 0) console.log(`[push] Revisión: ${checked} negocio(s), ${sent} notificación(es) enviada(s) (${Date.now() - started} ms)`)
+}
+
+/** Conexión corta a la base de un negocio (una a la vez, pool mínimo). */
+async function withClientDb<T>(mongoUri: string, mongoDb: string, fn: (db: Db) => Promise<T>): Promise<T> {
+  const mc = new MongoClient(mongoUri, {
+    maxPoolSize: 2, serverSelectionTimeoutMS: 8000, connectTimeoutMS: 8000, socketTimeoutMS: 30_000, appName: 'upk-server-push',
+  })
+  try {
+    await mc.connect()
+    return await fn(mc.db(mongoDb))
+  } finally {
+    await mc.close().catch(() => {})
+  }
+}
+
+/** Revisa un negocio. Devuelve cuántas notificaciones se entregaron. Nunca lanza. */
+async function checkClient(client: Client, mongoUri: string, mongoDb: string, now: Date): Promise<number> {
+  const clientId = client.clientId
+  try {
+    return await withClientDb(mongoUri, mongoDb, async (db) => {
+      const subs = await db.collection<SubscriptionDoc>('pushSubscriptions')
+        .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1 } }).toArray()
+      if (subs.length === 0) {
+        await saveStatus(clientId, now, { subscriptions: 0, error: null })
+        return 0
+      }
+      const { hour, day } = localClock(now)
+      const quiet = isQuietHour(hour)
+      const snap = await snapshot(db, day, now)
+      const prev = await pushStates().findOne({ _id: clientId })
+      const { messages, next } = plan(prev, snap, now.getTime(), quiet)
+      await pushStates().replaceOne({ _id: clientId }, { ...next, updatedAt: now }, { upsert: true })
+      if (messages.length === 0) {
+        await saveStatus(clientId, now, { subscriptions: subs.length, error: null })
+        return 0
+      }
+      const r = await deliver(db, subs, messages)
+      await saveStatus(clientId, now, { subscriptions: subs.length - r.gone, error: r.lastError, sent: r.sent, failed: r.failed })
+      console.log(`[push] ${clientId}: ${messages.map((m) => m.kind).join(', ')} → ${r.sent} enviada(s), ${r.failed} fallida(s)` +
+        (r.gone ? `, ${r.gone} suscripción(es) vencida(s) borrada(s)` : ''))
+      return r.sent
+    })
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e)
+    console.error(`[push] ${clientId}: ${error}`)
+    await saveStatus(clientId, now, { error }).catch(() => {})
+    return 0
+  }
+}
+
+async function saveStatus(
+  clientId: string,
+  now: Date,
+  s: { subscriptions?: number; error: string | null; sent?: number; failed?: number },
+): Promise<void> {
+  const set: Document = { 'pushStatus.lastRunAt': now, 'pushStatus.error': s.error }
+  if (s.subscriptions !== undefined) set['pushStatus.subscriptions'] = s.subscriptions
+  if (s.sent !== undefined) {
+    set['pushStatus.lastSentAt'] = now
+    set['pushStatus.sent'] = s.sent
+    set['pushStatus.failed'] = s.failed ?? 0
+  }
+  await clients().updateOne({ clientId }, { $set: set })
+}
+
+const money = (n: unknown) =>
+  typeof n === 'number' && Number.isFinite(n)
+    ? `$${n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : ''
+
+const joinParts = (...parts: (string | undefined | null)[]) => parts.map((p) => p?.trim()).filter(Boolean).join(' · ')
+
+/** Lo que hay ahora en la base del negocio. */
+async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
+  const [products, payables, receivables, beat] = await Promise.all([
+    db.collection('products').find({ stock: { $lte: 0 } }, { projection: { _id: 0, className: 1, id_local: 1, description: 1 } })
+      .limit(MAX_ITEMS).toArray(),
+    // Igual que UPK Web (Deudas, estado "overdue"): dueDate es "YYYY-MM-DD" y se compara con el día del negocio
+    db.collection('payables').find(
+      { paid: false, dueDate: { $lt: today } },
+      { projection: { _id: 0, id_local: 1, concept: 1, beneficiary: 1, 'supplier.name': 1, debtUsd: 1 } },
+    ).limit(MAX_ITEMS).toArray(),
+    // Igual que UPK Web (CREDIT_STAGES): vencida cuando pasaron los días de crédito del cliente + 1
+    db.collection('receivables').aggregate([
+      { $match: { paid: { $ne: true } } },
+      {
+        $lookup: {
+          from: 'customers', localField: 'account.identification', foreignField: 'identification',
+          pipeline: [{ $project: { _id: 0, creditDays: 1 } }], as: '_customer',
+        },
+      },
+      { $addFields: { creditDays: { $ifNull: [{ $first: '$_customer.creditDays' }, 0] } } },
+      { $match: { $expr: { $gt: ['$$NOW', { $add: ['$date', { $multiply: [{ $add: ['$creditDays', 1] }, DAY_MS] }] }] } } },
+      { $project: { _id: 0, id_local: 1, 'account.name': 1, debtUsd: 1 } },
+      { $limit: MAX_ITEMS },
+    ]).toArray(),
+    db.collection<{ _id: string; lastSeenAt?: Date }>('heartbeats').findOne({ _id: 'desktopCommandProcessor' }),
+  ])
+  const seen = beat?.lastSeenAt ? new Date(beat.lastSeenAt).getTime() : null
+  return {
+    outOfStock: products.map((p) => ({ key: `${p.className ?? ''}:${p.id_local}`, label: String(p.description ?? `Producto ${p.id_local}`) })),
+    payables: payables.map((p) => ({
+      key: String(p.id_local),
+      label: joinParts(p.supplier?.name || p.beneficiary, p.concept, money(p.debtUsd)) || `Deuda #${p.id_local}`,
+    })),
+    receivables: receivables.map((r) => ({
+      key: String(r.id_local),
+      label: joinParts(r.account?.name, money(r.debtUsd)) || `Cuenta #${r.id_local}`,
+    })),
+    appDown: seen === null ? null : now.getTime() - seen > APP_DOWN_MS,
+  }
+}
+
+/** Claves nuevas respecto a lo ya avisado y el estado siguiente (lo visto ahora + lo que se olvida a las 24 h). */
+export function diffItems(prev: PushStateEntry[] | undefined, current: Item[], now: number): { fresh: Item[]; next: PushStateEntry[] } {
+  const known = new Map((prev ?? []).map((e) => [e.k, e.t]))
+  const fresh = current.filter((i) => !known.has(i.key))
+  const keys = new Set(current.map((i) => i.key))
+  const next: PushStateEntry[] = [...keys].map((k) => ({ k, t: now }))
+  for (const [k, t] of known) if (!keys.has(k) && now - t < FORGET_MS) next.push({ k, t })
+  return { fresh, next }
+}
+
+/** Lista corta para el cuerpo: "A, B, C y 4 más". */
+function summary(items: Item[], max = 3): string {
+  const names = items.slice(0, max).map((i) => i.label)
+  const rest = items.length - names.length
+  const text = rest > 0 ? `${names.join(', ')} y ${rest} más` : names.join(', ')
+  return text.length > 180 ? `${text.slice(0, 177)}…` : text
+}
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : `${n.toLocaleString('es-VE')} ${many}`)
+
+/** Decide qué avisar y cómo queda el estado. */
+export function plan(
+  prev: PushState | null,
+  snap: Snapshot,
+  now: number,
+  quiet: boolean,
+): { messages: PushMessage[]; next: Omit<PushState, '_id' | 'updatedAt'> } {
+  const appDown = snap.appDown === true
+  if (!prev || quiet) {
+    // Primera revisión: se guarda todo como ya avisado. En silencio solo se sigue el estado de la app (así una app
+    // cerrada por la noche no avisa a las 7:00); lo demás queda pendiente para la primera revisión del día.
+    return {
+      messages: [],
+      next: prev
+        ? { outOfStock: prev.outOfStock, payables: prev.payables, receivables: prev.receivables, appDown }
+        : {
+          outOfStock: diffItems(undefined, snap.outOfStock, now).next,
+          payables: diffItems(undefined, snap.payables, now).next,
+          receivables: diffItems(undefined, snap.receivables, now).next,
+          appDown,
+        },
+    }
+  }
+  const out = diffItems(prev.outOfStock, snap.outOfStock, now)
+  const pay = diffItems(prev.payables, snap.payables, now)
+  const rec = diffItems(prev.receivables, snap.receivables, now)
+  const messages: PushMessage[] = []
+  if (out.fresh.length > 0) {
+    messages.push({
+      kind: 'outOfStock', level: 'info', tag: 'out-of-stock', url: '/productos?stock=out',
+      title: out.fresh.length === 1 ? 'Producto agotado' : `${plural(out.fresh.length, '', 'productos agotados')}`,
+      body: summary(out.fresh),
+    })
+  }
+  if (pay.fresh.length > 0) {
+    messages.push({
+      kind: 'payables', level: 'warning', tag: 'payables', url: '/mas/deudas?estado=overdue',
+      title: pay.fresh.length === 1 ? 'Deuda vencida' : plural(pay.fresh.length, '', 'deudas vencidas'),
+      body: summary(pay.fresh, 2),
+    })
+  }
+  if (rec.fresh.length > 0) {
+    messages.push({
+      kind: 'receivables', level: 'warning', tag: 'receivables', url: '/ventas/cuentas-por-cobrar?estado=late',
+      title: rec.fresh.length === 1 ? 'Cuenta por cobrar vencida' : plural(rec.fresh.length, '', 'cuentas por cobrar vencidas'),
+      body: summary(rec.fresh, 2),
+    })
+  }
+  if (appDown && !prev.appDown) {
+    messages.push({
+      kind: 'appDown', level: 'error', tag: 'app-down', url: '/mas/notificaciones',
+      title: 'La app del negocio no responde',
+      body: 'Los cambios desde UPK Web no se aplicarán hasta que la app vuelva a abrirse en el equipo servidor.',
+    })
+  }
+  return { messages, next: { outOfStock: out.next, payables: pay.next, receivables: rec.next, appDown } }
+}
+
+function wants(sub: SubscriptionDoc, kind: PushKind): boolean {
+  return sub.kinds?.[kind] === true && (!ADMIN_ONLY[kind] || sub.isAdmin === true)
+}
+
+function sendOptions(m: PushMessage): SendOptions {
+  return {
+    // "La app no responde" pierde sentido después de unas horas; lo demás sigue valiendo un día
+    ttl: m.kind === 'appDown' ? 4 * 3600 : 24 * 3600,
+    urgency: m.level === 'error' ? 'high' : 'normal',
+    // Un mensaje pendiente del mismo tipo (dispositivo apagado) se reemplaza por el nuevo
+    topic: m.tag,
+  }
+}
+
+/** Envía los mensajes a los dispositivos que los eligieron y borra las suscripciones vencidas. */
+async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[]) {
+  if (!vapid) throw new Error('Push desactivado')
+  let sent = 0
+  let failed = 0
+  let lastError: string | null = null
+  const gone = new Set<string>()
+  for (const sub of subs) {
+    for (const m of messages) {
+      if (m.kind !== 'test' && !wants(sub, m.kind)) continue
+      if (gone.has(sub.endpoint)) break
+      const r = await sendPush(sub, { title: m.title, body: m.body, url: m.url, tag: m.tag, level: m.level }, vapid.keys, vapid.key, sendOptions(m))
+      if (r.ok) {
+        sent++
+      } else if (r.gone) {
+        gone.add(sub.endpoint)
+      } else {
+        failed++
+        lastError = `${r.status || ''} ${r.error}`.trim()
+      }
+    }
+  }
+  if (gone.size > 0) await db.collection('pushSubscriptions').deleteMany({ endpoint: { $in: [...gone] } })
+  return { sent, failed, gone: gone.size, lastError }
+}
+
+export type TestResult = { ok: true } | { ok: false; error: 'disabled' | 'not_found' | 'gone' | 'failed'; detail?: string }
+
+/** Notificación de prueba a un dispositivo (botón "Enviar prueba" de UPK Web). */
+export async function sendTestPush(client: Client, endpoint: string): Promise<TestResult> {
+  if (!vapid) return { ok: false, error: 'disabled' }
+  const web = webCommandsFor(client, syncSettings(client))
+  if (!web.enabled || !web.mongoUri || !web.mongoDb) return { ok: false, error: 'not_found' }
+  return withClientDb(web.mongoUri, web.mongoDb, async (db) => {
+    const sub = await db.collection<SubscriptionDoc>('pushSubscriptions')
+      .findOne({ endpoint }, { projection: { _id: 0, endpoint: 1, keys: 1 } })
+    if (!sub || !vapid) return { ok: false, error: 'not_found' } as const
+    const r = await sendPush(sub, {
+      title: 'Notificaciones activadas',
+      body: 'Así te avisará UPK Web de productos agotados, deudas vencidas y más.',
+      url: '/mas/notificaciones', tag: 'test', level: 'info',
+    }, vapid.keys, vapid.key, { ttl: 600, urgency: 'high' })
+    if (r.ok) return { ok: true } as const
+    if (r.gone) {
+      await db.collection('pushSubscriptions').deleteOne({ endpoint })
+      return { ok: false, error: 'gone' } as const
+    }
+    return { ok: false, error: 'failed', detail: `${r.status || ''} ${r.error}`.trim() } as const
+  })
+}
