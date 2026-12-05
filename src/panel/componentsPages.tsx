@@ -12,7 +12,7 @@ import {
 } from '../lib/components.js'
 import type { SyncServiceSettings } from '../lib/db.js'
 import { ValidationError } from '../lib/releases.js'
-import { cleanDisabledCommands, currentRunner, runnerCandidates, setRunner } from '../lib/webCommands.js'
+import { cleanDisabledCommands, currentRunner, runnerCandidates, setRunner, WEB_COMMAND_TYPES } from '../lib/webCommands.js'
 import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
 import { config } from '../lib/config.js'
@@ -378,6 +378,12 @@ componentsPages.get('/clients/:clientId', async (c) => {
           </div>
           <span></span><div><button class="primary">Guardar</button></div>
         </form>
+        <div class="muted" style="margin-top:12px;font-size:12.5px;line-height:1.8">
+          <div>Órdenes disponibles (<code>Entidad</code> sola desactiva todas; pase el cursor por un tipo para ver qué hace):</div>
+          {WEB_COMMAND_TYPES.map((e) => (
+            <div><b title={e.label}>{e.entity}</b>: {e.types.map(([type, label]) => <><code title={label}>{type}</code>{' '}</>)}</div>
+          ))}
+        </div>
       </div>
 
       <h2>Reportes del Launcher</h2>

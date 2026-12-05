@@ -11,6 +11,32 @@ import { compareVersions } from './version.js'
  * manifest de la app instalada en el cliente.
  */
 
+/**
+ * Órdenes que envía UPK Web y aplica la app (paquete comandosweb), para la leyenda del panel.
+ * Si se agrega una orden nueva en la app y en la web, agregarla aquí también.
+ */
+export const WEB_COMMAND_TYPES: ReadonlyArray<{ entity: string; label: string; types: ReadonlyArray<[string, string]> }> = [
+  { entity: 'Producto', label: 'Productos por unidad', types: [['create', 'crear'], ['patch', 'editar']] },
+  { entity: 'ProductoPorPeso', label: 'Productos por peso', types: [['create', 'crear'], ['patch', 'editar']] },
+  { entity: 'Categoria', label: 'Categorías', types: [['create', 'crear'], ['patch', 'renombrar'], ['delete', 'eliminar']] },
+  { entity: 'Proveedor', label: 'Proveedores', types: [['create', 'crear'], ['patch', 'editar']] },
+  { entity: 'Ingreso', label: 'Ingresos de mercancía', types: [['stockEntry', 'ingresar o registrar avería']] },
+  { entity: 'Venta', label: 'Ventas', types: [['sale', 'facturar'], ['return', 'devolver una venta']] },
+  {
+    entity: 'CuentaPorCobrar', label: 'Cuentas por cobrar', types: [
+      ['generic', 'cuenta genérica'], ['payment', 'abonar'], ['savedPayment', 'nuevo pago guardado'],
+      ['applySaved', 'usar un pago guardado'], ['finish', 'terminar de pagar'], ['cancel', 'devolver la cuenta'],
+    ],
+  },
+  {
+    entity: 'CuentaPorPagar', label: 'Deudas con proveedores', types: [
+      ['create', 'nueva deuda'], ['payment', 'abonar'], ['patch', 'editar'], ['receive', 'ingresar al inventario'],
+    ],
+  },
+  { entity: 'Configuracion', label: 'Configuración', types: [['rate', 'tasa del dólar'], ['business', 'nombre y RIF']] },
+  { entity: 'Usuario', label: 'Cuenta', types: [['password', 'cambiar la contraseña propia']] },
+]
+
 /** "Entidad" o "Entidad:tipo" (como los ve la app: Categoria, CuentaPorCobrar:generic). */
 const COMMAND_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}(:[A-Za-z][A-Za-z0-9_]{0,63})?$/
 const MAX_DISABLED_COMMANDS = 50
