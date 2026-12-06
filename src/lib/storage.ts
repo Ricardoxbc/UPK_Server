@@ -90,8 +90,13 @@ export async function receiveMultipart(req: IncomingMessage): Promise<JarUpload>
 }
 
 export function absolutePath(relativePath: string): string {
-  return join(config.dataDir, relativePath)
+  // Una ruta guardada desde Windows trae "\" (en Linux sería parte del nombre del archivo)
+  return join(config.dataDir, relativePath.replace(/\\/g, '/'))
 }
+
+/** Carpetas donde se guardan los archivos subidos: siempre {carpeta}/{id}/{archivo}. */
+const STORED_ROOTS = new Set(['versions', 'components', 'launcher'])
+const STORED_ID = /^[A-Za-z0-9_-]+$/
 
 /** Mueve el jar a versions/{id}/app.jar y devuelve la ruta relativa. */
 export async function storeVersionFile(tempPath: string, versionId: string): Promise<string> {
@@ -120,8 +125,19 @@ export async function storeLauncherFile(tempPath: string, releaseId: string): Pr
   return relativePath
 }
 
-export async function deleteVersionFile(relativePath: string): Promise<void> {
-  await rm(dirname(absolutePath(relativePath)), { recursive: true, force: true })
+/**
+ * Borra la carpeta {carpeta}/{id} de un archivo subido. Solo acepta rutas con esa forma exacta: antes se borraba
+ * `dirname(ruta)` sin revisar, y una ruta sin carpeta (o con "\" de Windows) apuntaba a DATA_DIR completo
+ * (EACCES: rmdir '/data'; con permisos habría vaciado todos los datos). Devuelve false si la ruta no es válida.
+ */
+export async function deleteVersionFile(relativePath: string): Promise<boolean> {
+  const parts = relativePath.split(/[\\/]+/).filter(Boolean)
+  if (parts.length !== 3 || !STORED_ROOTS.has(parts[0]) || !STORED_ID.test(parts[1])) {
+    console.warn(`[storage] No se borra "${relativePath}": no tiene la forma {carpeta}/{id}/{archivo}`)
+    return false
+  }
+  await rm(join(config.dataDir, parts[0], parts[1]), { recursive: true, force: true })
+  return true
 }
 
 /** Borra temporales huérfanos (subidas interrumpidas). */

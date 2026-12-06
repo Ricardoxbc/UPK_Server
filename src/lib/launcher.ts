@@ -164,8 +164,13 @@ export async function registerLauncherRelease(upload: JarUpload, username: strin
 async function pruneArchivedFiles(): Promise<void> {
   const archived = await launcherReleases().find({ state: 'archived', path: { $ne: null } }).sort({ createdAt: -1 }).toArray()
   for (const r of archived.slice(KEEP_ARCHIVED_FILES)) {
-    await deleteVersionFile(r.path!)
-    await launcherReleases().updateOne({ _id: r._id }, { $set: { path: null } })
+    // La versión nueva ya quedó registrada: un archivo viejo que no se puede borrar no debe hacer fallar la subida
+    try {
+      await deleteVersionFile(r.path!)
+      await launcherReleases().updateOne({ _id: r._id }, { $set: { path: null } })
+    } catch (e) {
+      console.error(`[launcher] No se pudo borrar el archivo de ${r.number} (${r.path}): ${e instanceof Error ? e.message : e}`)
+    }
   }
 }
 
