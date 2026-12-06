@@ -80,6 +80,8 @@ export interface PushStatus {
 export interface PushState {
   _id: string
   outOfStock: PushStateEntry[]
+  /** Falta en los estados guardados antes de existir el aviso de stock bajo. */
+  lowStock?: PushStateEntry[]
   payables: PushStateEntry[]
   receivables: PushStateEntry[]
   /** La app (procesador de órdenes) estaba sin responder en el último ciclo. */

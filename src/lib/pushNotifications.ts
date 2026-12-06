@@ -10,6 +10,7 @@ import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, 
  * sincronización activa: abre su base de MongoDB (la copia de UPK Sync), mira si hay dispositivos suscritos
  * (pushSubscriptions, las escribe UPK Web) y avisa solo de lo nuevo desde la última revisión (pushStates):
  *   - outOfStock: productos que se agotaron (todos los usuarios).
+ *   - lowStock: productos que llegaron a su stock mínimo sin agotarse (administradores).
  *   - payables: deudas con proveedores que vencieron (administradores).
  *   - receivables: cuentas por cobrar cuyo plazo venció (administradores).
  *   - appDown: la app del negocio dejó de procesar las órdenes web (administradores).
@@ -20,8 +21,8 @@ import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, 
  * todo lo que ya estaba agotado o vencido).
  */
 
-export type PushKind = 'outOfStock' | 'payables' | 'receivables' | 'appDown'
-const ADMIN_ONLY: Record<PushKind, boolean> = { outOfStock: false, payables: true, receivables: true, appDown: true }
+export type PushKind = 'outOfStock' | 'lowStock' | 'payables' | 'receivables' | 'appDown'
+const ADMIN_ONLY: Record<PushKind, boolean> = { outOfStock: false, lowStock: true, payables: true, receivables: true, appDown: true }
 
 const QUIET_FROM = 21
 const QUIET_TO = 7
@@ -54,6 +55,7 @@ interface Item {
 
 interface Snapshot {
   outOfStock: Item[]
+  lowStock: Item[]
   payables: Item[]
   receivables: Item[]
   /** null = la app no tiene procesador de órdenes (nunca dejó latido): no se avisa. */
@@ -194,9 +196,14 @@ const joinParts = (...parts: (string | undefined | null)[]) => parts.map((p) => 
 
 /** Lo que hay ahora en la base del negocio. */
 async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
-  const [products, payables, receivables, beat] = await Promise.all([
+  const [products, low, payables, receivables, beat] = await Promise.all([
     db.collection('products').find({ stock: { $lte: 0 } }, { projection: { _id: 0, className: 1, id_local: 1, description: 1 } })
       .limit(MAX_ITEMS).toArray(),
+    // En el mínimo o por debajo, con mínimo configurado y aún con existencia (agotado = outOfStock)
+    db.collection('products').find(
+      { minStock: { $gt: 0 }, stock: { $gt: 0 }, $expr: { $lte: ['$stock', '$minStock'] } },
+      { projection: { _id: 0, className: 1, id_local: 1, description: 1, stock: 1 } },
+    ).limit(MAX_ITEMS).toArray(),
     // Igual que UPK Web (Deudas, estado "overdue"): dueDate es "YYYY-MM-DD" y se compara con el día del negocio
     db.collection('payables').find(
       { paid: false, dueDate: { $lt: today } },
@@ -221,6 +228,10 @@ async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
   const seen = beat?.lastSeenAt ? new Date(beat.lastSeenAt).getTime() : null
   return {
     outOfStock: products.map((p) => ({ key: `${p.className ?? ''}:${p.id_local}`, label: String(p.description ?? `Producto ${p.id_local}`) })),
+    lowStock: low.map((p) => ({
+      key: `${p.className ?? ''}:${p.id_local}`,
+      label: `${p.description ?? `Producto ${p.id_local}`} (${Number(p.stock).toLocaleString('es-VE', { maximumFractionDigits: 3 })})`,
+    })),
     payables: payables.map((p) => ({
       key: String(p.id_local),
       label: joinParts(p.supplier?.name || p.beneficiary, p.concept, money(p.debtUsd)) || `Deuda #${p.id_local}`,
@@ -267,9 +278,10 @@ export function plan(
     return {
       messages: [],
       next: prev
-        ? { outOfStock: prev.outOfStock, payables: prev.payables, receivables: prev.receivables, appDown }
+        ? { outOfStock: prev.outOfStock, lowStock: prev.lowStock ?? diffItems(undefined, snap.lowStock, now).next, payables: prev.payables, receivables: prev.receivables, appDown }
         : {
           outOfStock: diffItems(undefined, snap.outOfStock, now).next,
+          lowStock: diffItems(undefined, snap.lowStock, now).next,
           payables: diffItems(undefined, snap.payables, now).next,
           receivables: diffItems(undefined, snap.receivables, now).next,
           appDown,
@@ -277,6 +289,8 @@ export function plan(
     }
   }
   const out = diffItems(prev.outOfStock, snap.outOfStock, now)
+  // Estado guardado antes de existir lowStock: la primera vez solo se anota lo que ya está bajo (no avisa de todo)
+  const low = prev.lowStock ? diffItems(prev.lowStock, snap.lowStock, now) : { fresh: [], next: diffItems(undefined, snap.lowStock, now).next }
   const pay = diffItems(prev.payables, snap.payables, now)
   const rec = diffItems(prev.receivables, snap.receivables, now)
   const messages: PushMessage[] = []
@@ -285,6 +299,13 @@ export function plan(
       kind: 'outOfStock', level: 'info', tag: 'out-of-stock', url: '/productos?stock=out',
       title: out.fresh.length === 1 ? 'Producto agotado' : `${plural(out.fresh.length, '', 'productos agotados')}`,
       body: summary(out.fresh),
+    })
+  }
+  if (low.fresh.length > 0) {
+    messages.push({
+      kind: 'lowStock', level: 'info', tag: 'low-stock', url: '/productos/reportes',
+      title: low.fresh.length === 1 ? 'Stock bajo' : plural(low.fresh.length, '', 'productos con stock bajo'),
+      body: summary(low.fresh),
     })
   }
   if (pay.fresh.length > 0) {
@@ -308,11 +329,12 @@ export function plan(
       body: 'Los cambios desde UPK Web no se aplicarán hasta que la app vuelva a abrirse en el equipo servidor.',
     })
   }
-  return { messages, next: { outOfStock: out.next, payables: pay.next, receivables: rec.next, appDown } }
+  return { messages, next: { outOfStock: out.next, lowStock: low.next, payables: pay.next, receivables: rec.next, appDown } }
 }
 
 function wants(sub: SubscriptionDoc, kind: PushKind): boolean {
-  return sub.kinds?.[kind] === true && (!ADMIN_ONLY[kind] || sub.isAdmin === true)
+  // Un tipo agregado después de que el dispositivo se suscribió (no está guardado) cuenta como encendido
+  return (sub.kinds?.[kind] ?? true) === true && (!ADMIN_ONLY[kind] || sub.isAdmin === true)
 }
 
 function sendOptions(m: PushMessage): SendOptions {

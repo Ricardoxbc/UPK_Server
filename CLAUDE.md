@@ -129,11 +129,13 @@ versión general con `comandosweb.HeadlessRunner` en el pm2 de UPK Sync (ver `We
 vector de la RFC). Claves `VAPID_PUBLIC_KEY` (= `NEXT_PUBLIC_VAPID_PUBLIC_KEY` de UPK Web) y `VAPID_PRIVATE_KEY`; sin
 ellas no se envía nada. Cada `PUSH_INTERVAL_MINUTES` (10) revisa uno por uno los negocios con las mismas condiciones
 que `webCommandsFor` (activo + `webAccess` + sincronización + URI y base): conexión corta a su Mongo, si hay
-`pushSubscriptions` (las escribe UPK Web) calcula agotados, deudas vencidas (`dueDate` < hoy en `PUSH_TIMEZONE`),
+`pushSubscriptions` (las escribe UPK Web) calcula agotados, stock bajo (`0 < stock <= minStock`, solo admins; abre
+Reportes), deudas vencidas (`dueDate` < hoy en `PUSH_TIMEZONE`),
 cuentas por cobrar vencidas (misma regla que `CREDIT_STAGES` de UPK Web) y latido de `desktopCommandProcessor`
 (> 15 min = no responde; sin latido nunca = no se avisa). Avisa solo lo nuevo respecto a `pushStates` (_id = clientId;
 lo que desaparece se olvida a las 24 h). La primera revisión solo guarda. Silencio 21:00–7:00: no envía ni marca nada
 (la de las 7:00 resume), salvo `appDown`, que sí se sigue (una app cerrada de noche no avisa a las 7). Tipos (`kinds`)
-iguales a `UPK_Web/src/lib/pushKinds.ts`; payables/receivables/appDown solo a `isAdmin`. 404/410 → se borra la
+iguales a `UPK_Web/src/lib/pushKinds.ts`; lowStock/payables/receivables/appDown solo a `isAdmin`; un tipo que falta en
+la suscripción (agregado después) cuenta como encendido, y uno que falta en `pushStates` se inicializa sin avisar. 404/410 → se borra la
 suscripción. Resumen en `clients.pushStatus`. Prueba: `POST /api/web/push/test {clientId, endpoint}` (token web),
 que usa el botón *Enviar prueba* de UPK Web (`/api/push/test`).
