@@ -193,6 +193,11 @@ export interface WebCommandsResponse {
   /** Órdenes que este negocio no permite ("Entidad" o "Entidad:tipo"): preferencia _web_comandos_desactivados_. */
   disabledCommands?: string[]
   /**
+   * "background": el Launcher ejecuta la versión general en segundo plano aunque la app traiga el procesador
+   * (la app le cede las órdenes). "app": solo si la app no lo trae (comportamiento de Launchers anteriores).
+   */
+  processor?: 'background' | 'app'
+  /**
    * Versión general que el Launcher ejecuta en segundo plano si la app instalada no trae el procesador
    * (manifest sin UPK-Web-Commands). Sin elegir en el panel no se envía.
    */
@@ -214,6 +219,7 @@ export function webCommandsFor(
     mongoUri,
     mongoDb,
     disabledCommands: client.webDisabledCommands ?? [],
+    processor: client.webCommandsProcessor === 'app' ? 'app' : 'background',
     ...(runner && runnerUrl ? {
       runner: {
         version: runner.number, downloadUrl: runnerUrl(runner), sha256: runner.sha256, signature: runner.signature, size: runner.size,

@@ -380,7 +380,7 @@ componentsPages.get('/clients/:clientId', async (c) => {
           {' '}Procesador en segundo plano: {cl.webCommandsStatus
             ? <span><StateTag state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}
                 <span class="muted"> · {formatDate(cl.webCommandsStatus.reportedAt)}</span></span>
-            : <span class="muted">sin reporte (la app lo trae o aún no se aplicó)</span>}</p>
+            : <span class="muted">sin reporte (aún no se aplicó{cl.webCommandsProcessor === 'app' ? ' o su app lo trae' : ''})</span>}</p>
         <form class="grid" method="post" action={`${base}/web-commands`}>
           <label>Órdenes desactivadas</label>
           <div>
@@ -389,6 +389,14 @@ componentsPages.get('/clients/:clientId', async (c) => {
             <div class="muted">Acciones que este negocio no puede hacer desde la web (p. ej. funciones bloqueadas en su versión
               personalizada): <code>Entidad</code> para todas las de esa entidad o <code>Entidad:tipo</code> para una sola. La app las
               rechaza sin tocar su base. Se aplica en ~1 minuto si el servicio está en línea.</div>
+          </div>
+          <label>Procesador</label>
+          <div>
+            <label style="font-weight:normal"><input type="checkbox" name="useAppProcessor" value="1"
+              checked={cl.webCommandsProcessor === 'app'} /> Usar el procesador de su app</label>
+            <div class="muted">Por defecto las órdenes las procesa la versión general elegida en Sincronización, en segundo
+              plano (siempre activa y se actualiza sola); la app abierta le cede el trabajo. Marque esta casilla solo para
+              versiones muy personalizadas cuyas ventas deban seguir la lógica de su propia app (necesita la app abierta).</div>
           </div>
           <span></span><div><button class="primary">Guardar</button></div>
         </form>
@@ -461,12 +469,15 @@ componentsPages.post('/clients/:clientId/web-commands', async (c) => {
   } catch (e) {
     return redirectWith(c, base, 'error', errorMessage(e))
   }
-  const result = await clients().updateOne({ clientId }, { $set: { webDisabledCommands: disabled } })
+  const processor = form.useAppProcessor ? 'app' : 'background'
+  const result = await clients().updateOne({ clientId }, { $set: { webDisabledCommands: disabled, webCommandsProcessor: processor } })
   if (!result.matchedCount) return redirectWith(c, '/panel/components', 'error', 'Cliente no encontrado')
-  await audit(c.get('username'), 'webCommands.disabled', `${clientId}: ${disabled.join(', ') || 'ninguna'}`)
+  await audit(c.get('username'), 'webCommands.disabled',
+    `${clientId}: ${disabled.join(', ') || 'ninguna'} · procesador ${processor === 'app' ? 'de la app' : 'en segundo plano'}`)
+  const who = processor === 'app' ? 'Procesador: el de su app.' : 'Procesador: en segundo plano.'
   return redirectWith(c, base, 'ok', disabled.length
-    ? `Órdenes desactivadas: ${disabled.join(', ')}. Se aplica en ~1 minuto si el servicio está en línea.`
-    : 'Ninguna orden desactivada.')
+    ? `Órdenes desactivadas: ${disabled.join(', ')}. ${who} Se aplica en ~1 minuto si el servicio está en línea.`
+    : `Ninguna orden desactivada. ${who} Se aplica en ~1 minuto si el servicio está en línea.`)
 })
 
 /** Prueba del webhook guardado: mismo formato que envía el servicio, con event "test". */

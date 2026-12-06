@@ -54,6 +54,12 @@ export interface Client {
    * su versión personalizada. La app las rechaza sin tocar su base.
    */
   webDisabledCommands?: string[]
+  /**
+   * Quién procesa las órdenes web: "background" (por defecto, la versión general en segundo plano aunque la app
+   * traiga su procesador; la app le cede el trabajo) o "app" (la app de este cliente, p. ej. muy personalizada;
+   * el segundo plano solo corre si su app no trae procesador).
+   */
+  webCommandsProcessor?: 'background' | 'app'
   /** Último estado reportado del procesador de órdenes web en segundo plano (si la app no lo trae). */
   webCommandsStatus?: ComponentStatus | null
   /** Último ciclo de notificaciones push de este negocio (lib/pushNotifications.ts). */

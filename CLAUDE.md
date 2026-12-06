@@ -130,7 +130,10 @@ versión general con `comandosweb.HeadlessRunner` en el pm2 de UPK Sync (ver `We
   solo con las órdenes web activas. La URL de descarga no entra en `revision`.
 - Descarga `GET /api/v1/components/runner/:versionId` (X-Client-Key; solo la versión elegida hoy y con órdenes web activas).
 - `/components/report` acepta `component: webCommands` → `clients.webCommandsStatus` y `componentReports`.
-- El Launcher decide si hace falta (app.jar sin `UPK-Web-Commands`); el servidor envía `runner` a todos los que tienen web.
+- `webCommands.processor`: `background` (por defecto) = el Launcher (1.x con este cambio) ejecuta el segundo plano aunque la app
+  traiga el procesador, y la app (con `ProcesadorComandos` nuevo) le cede las órdenes mientras su latido esté fresco; `app`
+  (`clients.webCommandsProcessor`, casilla *Usar el procesador de su app*) = solo si el app.jar no trae `UPK-Web-Commands`
+  (comportamiento anterior, para versiones muy personalizadas). El servidor envía `runner` a todos los que tienen web.
 
 ## Notificaciones push de UPK Web (`src/lib/pushNotifications.ts` + `src/lib/webPush.ts`)
 `webPush.ts`: Web Push sin dependencias (cifrado RFC 8291 aes128gcm + VAPID ES256 con `node:crypto`; verificado con el
