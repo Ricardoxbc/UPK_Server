@@ -17,6 +17,8 @@ import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadE
 import { compareVersions } from '../lib/version.js'
 import { config } from '../lib/config.js'
 import { Layout, formatDate, formatSize } from './layout.js'
+import { HealthTag, SyncHealthBox } from './syncHealthView.js'
+import { readMongoHeartbeat } from '../lib/syncHealth.js'
 import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 /**
@@ -73,6 +75,7 @@ componentsPages.get('/', async (c) => {
           {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
           <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div>
           {cl.webCommandsStatus && <div class="muted">Órdenes web en segundo plano: <StateTag state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}</div>}</td>
+        <td>{s.installed ? <HealthTag s={s} /> : <span class="muted">—</span>}</td>
         <td>{s.boundMachine ?? <span class="muted">—</span>}
           {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
           {s.lastContact && <div class="muted">{s.lastContact.source === 'service' ? 'servicio' : 'Launcher'}: {formatDate(s.lastContact.at)}</div>}</td>
@@ -89,14 +92,14 @@ componentsPages.get('/', async (c) => {
 
       <h2>Clientes</h2>
       <table>
-        <thead><tr><th>Cliente</th><th>Deseado</th><th>Estado reportado</th><th>Equipo vinculado</th><th></th></tr></thead>
+        <thead><tr><th>Cliente</th><th>Deseado</th><th>Estado reportado</th><th>Sincronización</th><th>Equipo vinculado</th><th></th></tr></thead>
         <tbody>
-          {rows.length === 0 && <tr><td colspan={5} class="muted">Sin clientes.</td></tr>}
+          {rows.length === 0 && <tr><td colspan={6} class="muted">Sin clientes.</td></tr>}
           {rows.map((r) => r.owner
             ? (
               <>
                 <tr class="group">
-                  <td colspan={5}><a href={ownerHref(r.owner._id!)}><b>{r.owner.name}</b></a> <span class="tag">titular</span>{' '}
+                  <td colspan={6}><a href={ownerHref(r.owner._id!)}><b>{r.owner.name}</b></a> <span class="tag">titular</span>{' '}
                     <span class="muted">{r.members.length === 0 ? 'sin clientes'
                       : `${r.members.filter((cl) => syncSettings(cl).enabled).length} de ${r.members.length} con sincronización activa`}</span></td>
                 </tr>
@@ -228,6 +231,10 @@ componentsPages.get('/clients/:clientId', async (c) => {
   // navegador con la base, la URI y la contraseña del formulario (la contraseña no se envía ni se guarda)
   const mongoUser = `upk_${clientId}`.replace(/[^A-Za-z0-9_-]/g, '_')
   const owner = cl.ownerId ? await owners().findOne({ _id: cl.ownerId }) : null
+  // Latido en la base del cliente (conexión corta desde este servidor; sirve también con servicios < 1.8.0)
+  const mongo = s.installed && s.env.UPK_MONGODB_URI
+    ? await readMongoHeartbeat(s.env.UPK_MONGODB_URI, s.env.UPK_MONGODB_DB)
+    : null
   return c.html(
     <Layout title={`Sincronización · ${clientId}`} username={c.get('username')} active="/panel/components" ok={query(c, 'ok')} error={query(c, 'error')}>
       <p class="actions"><a href="/panel/components">← Sincronización</a>
@@ -235,6 +242,13 @@ componentsPages.get('/clients/:clientId', async (c) => {
         <a href="/panel/clients">Clientes</a></p>
       <h1>{clientId} <span class="muted">{cl.name}</span></h1>
       {!cl.active && <div class="msg err">El cliente está inactivo: su Launcher desinstalará el servicio.</div>}
+
+      {s.installed && (
+        <>
+          <h2>Sincronización de datos</h2>
+          <SyncHealthBox s={s} mongo={mongo} />
+        </>
+      )}
 
       <form class="grid box" method="post" action={base}>
         <label>Servicio</label>
@@ -386,7 +400,7 @@ componentsPages.get('/clients/:clientId', async (c) => {
         </div>
       </div>
 
-      <h2>Reportes del Launcher</h2>
+      <h2>Reportes del Launcher y del servicio</h2>
       <table>
         <thead><tr><th>Fecha</th><th>Componente</th><th>Equipo</th><th>Estado</th><th>Versión</th><th>Detalle</th></tr></thead>
         <tbody>
@@ -524,7 +538,7 @@ componentsPages.post('/clients/:clientId/unbind', async (c) => {
   const result = await clients().updateOne({ clientId },
     { $set: {
       'syncService.keyHash': null, 'syncService.boundMachine': null, 'syncService.boundAt': null,
-      'syncService.lastContact': null, 'syncService.lastRejected': null,
+      'syncService.lastContact': null, 'syncService.lastRejected': null, 'syncService.health': null,
     } })
   if (!result.matchedCount) return redirectWith(c, '/panel/components', 'error', 'Cliente no encontrado')
   await audit(c.get('username'), 'component.unbind', clientId)

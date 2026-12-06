@@ -52,6 +52,14 @@ cambió. El panel guarda con `$set` por campo (el servicio escribe `lastContact`
 arma `panel.js` (`[data-mongo-helper]`); la contraseña no tiene `name` y no se envía.
 Diagnóstico: `syncService.lastContact` (última consulta aceptada de `/components`) y `syncService.lastRejected`
 (Launcher con otra clave), visibles en el panel; el estado reportado solo cambia cuando el Launcher aplica algo.
+Estado de la sincronización (`src/lib/syncHealth.ts`, vista `src/panel/syncHealthView.tsx`): el reporte del Launcher solo
+dice si el proceso está en pm2, así que un servicio "en ejecución" cuyos ciclos fallaban pasaba por sano. El servicio
+1.8.0+ envía `POST /api/v1/components/health` (X-Client-Key) tras su consulta de cada minuto cuando hay novedades (o cada
+15 min): último ciclo/último correcto/último error, error de conexión, filas y error por tabla, avisos, origen→destino
+sin claves y `sentAt` (las fechas se corrigen con el desfase del reloj del equipo). Se guarda en `syncService.health`;
+cuando el problema cambia se inserta en `componentReports` (failed / "vuelve a funcionar"). Niveles en `healthLevel`
+(sin contacto > 5 min, con error, sin ciclos recientes según el cron). La página del cliente lee además en vivo
+`heartbeats/syncService` de la base Mongo del cliente (sirve con servicios < 1.8.0).
 `registerVersion` rechaza un app.jar cuya `Implementation-Version` tenga otro número que el publicado (el sufijo puede
 diferir: manifest 1.0.0 se acepta como 1.0.0-cliente, para registrar jar viejos sin código fuente).
 Versiones de app.jar con sufijo opcional (`isValidAppVersion`: `1.0`, `1.0.0-emmanuel`, `1.0-cpx-almacenes`; ≤ 40) para

@@ -50,6 +50,7 @@ button:disabled,button[aria-busy=true]{opacity:.6;cursor:progress}
 form.inline{display:inline}
 form.grid{display:grid;grid-template-columns:180px 1fr;gap:12px 16px;max-width:920px;align-items:start}
 form.grid>label{padding-top:8px;color:var(--mut);font-weight:550}
+dl.facts{display:grid;grid-template-columns:200px 1fr;gap:6px 16px;margin:12px 0}dl.facts dt{color:var(--mut);font-weight:550}dl.facts dd{margin:0}
 .msg{padding:10px 14px;border-radius:8px;margin-bottom:16px;border:1px solid transparent}
 .msg.ok{background:var(--ok-soft);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 25%,transparent)}
 .msg.err{background:var(--err-soft);color:var(--err);border-color:color-mix(in srgb,var(--err) 25%,transparent)}
@@ -84,6 +85,7 @@ aside nav a.active{box-shadow:inset 0 -2px 0 #6d8bff}
 .side-foot{display:none}
 main{padding:18px 16px 40px}
 form.grid{grid-template-columns:1fr}form.grid>label{padding-top:0}
+dl.facts{grid-template-columns:1fr}
 table{display:block;overflow-x:auto}
 }
 `
@@ -116,7 +118,7 @@ export function Layout(props: {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>{props.title} · UPK Server</title>
-        <link rel="stylesheet" href="/panel/style.css?v=4" />
+        <link rel="stylesheet" href="/panel/style.css?v=5" />
         <script src="/panel/panel.js?v=5" defer></script>
       </head>
       <body>

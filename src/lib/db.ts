@@ -249,6 +249,57 @@ export interface SyncServiceSettings {
   lastContact: SyncContact | null
   /** Último Launcher rechazado por traer otra clave (equipo no vinculado o clave perdida). */
   lastRejected: SyncContact | null
+  /** Estado de la sincronización que envía el propio servicio (1.8.0+) a /components/health. */
+  health?: SyncHealth | null
+}
+
+/** Una tabla en el último ciclo del servicio. */
+export interface SyncTableHealth {
+  table: string
+  /** Filas en MariaDB (null si la tabla falló antes de contarlas). */
+  rows: number | null
+  upserts: number
+  deletes: number
+  ms: number
+  error: string | null
+}
+
+/**
+ * Estado de la sincronización según el servicio. Las fechas ya vienen corregidas con el desfase del reloj
+ * del equipo (`clockSkewMs` = hora del servidor − hora del equipo al recibirlo).
+ */
+export interface SyncHealth {
+  machine: string
+  serviceVersion: string
+  /** false = desactivado desde el panel (no sincroniza). */
+  active: boolean
+  cron: string
+  startedAt: Date | null
+  /** Hacia dónde sincroniza (sin claves). */
+  target: {
+    mariaHost: string
+    mariaDb: string
+    mariaUser: string
+    mongoHost: string
+    mongoDb: string
+    webhook: boolean
+  } | null
+  lastRunAt: Date | null
+  /** Último ciclo sin ningún error. */
+  lastOkAt: Date | null
+  lastErrorAt: Date | null
+  lastDurationMs: number | null
+  consecutiveFailures: number
+  /** Error que impidió todo el ciclo (conexión a MariaDB o MongoDB…). */
+  error: string | null
+  tables: SyncTableHealth[]
+  warnings: string[]
+  lastChangeAt: Date | null
+  lastChanges: string | null
+  /** Error al revisar las órdenes de UPK Web para copiarlas al instante. */
+  watcherError: string | null
+  clockSkewMs: number
+  receivedAt: Date
 }
 
 export interface SyncContact {

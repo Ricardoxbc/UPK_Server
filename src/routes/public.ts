@@ -12,6 +12,7 @@ import {
 } from '../lib/db.js'
 import { checkClientKey, computeComponents, isValidClientKey, syncSettings, webCommandsFor } from '../lib/components.js'
 import { currentRunner } from '../lib/webCommands.js'
+import { healthProblem, parseHealth } from '../lib/syncHealth.js'
 import { computeUpdate, touchClient } from '../lib/releases.js'
 import { checkDownloadSignature, hashLinkToken, launcherOffer } from '../lib/launcher.js'
 import { isValidClientId, maxVersion } from '../lib/version.js'
@@ -401,6 +402,39 @@ publicRoutes.get('/components/runner/:versionId', async (c) => {
   if (!runner || !runner._id!.equals(id!)) return c.json({ error: 'Versión no disponible para este cliente' }, 404)
   return sendFile(c, absolutePath(runner.path), runner.size, `la versión ${runner.number}`,
     'application/java-archive', `app-${runner.number}.jar`)
+})
+
+/**
+ * Estado de la sincronización que envía el propio servicio (1.8.0+) junto con su consulta de cada minuto.
+ * Cuando cambia el problema (empieza a fallar, cambia el error o vuelve a funcionar) queda en el historial.
+ */
+publicRoutes.post('/components/health', async (c) => {
+  let body: Record<string, unknown>
+  try {
+    const raw = await c.req.text()
+    if (raw.length > 32 * 1024) return c.json({ error: 'Estado demasiado grande' }, 413)
+    body = JSON.parse(raw)
+    if (!body || typeof body !== 'object') throw new Error()
+  } catch {
+    return c.json({ error: 'JSON inválido' }, 400)
+  }
+  const clientId = text(body.clientId, 60)
+  const machine = text(body.machine, 100)
+  const auth = await authorizeComponents(c, clientId, machine)
+  if ('error' in auth) return auth.error
+  const health = parseHealth(body)
+  const previous = syncSettings(auth.client).health
+  const before = previous ? healthProblem(previous) : null
+  const now = healthProblem(health)
+  await clients().updateOne({ clientId }, { $set: { 'syncService.health': health } })
+  if (now !== before && (now || previous)) {
+    await componentReports().insertOne({
+      clientId, component: 'syncService', machine, state: now ? 'failed' : 'running', version: health.serviceVersion,
+      detail: now ? `Sincronización con error: ${now}` : 'La sincronización vuelve a funcionar',
+      ip: clientIp(c), createdAt: new Date(),
+    })
+  }
+  return c.json({ ok: true })
 })
 
 /** Estado del componente tras cada revisión del Launcher. */
