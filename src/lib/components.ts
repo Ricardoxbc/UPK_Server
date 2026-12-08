@@ -263,9 +263,20 @@ export async function computeComponents(
     sha256: pkg.sha256,
     signature: pkg.signature,
     size: pkg.size,
-    env: active ? { ...settings.env } : disabledEnv(settings.env),
+    env: { ...(active ? settings.env : disabledEnv(settings.env)), ...imagesEnv() },
     ...reset,
   })
+}
+
+/**
+ * Dirección pública de las fotos (Worker de Cloudflare R2): UPK Sync arma con ella products.image para el agente.
+ * Sin IMAGES_BASE_URL no se envía (la huella no cambia hasta configurarla).
+ */
+function imagesEnv(): Record<string, string> {
+  let base = process.env.IMAGES_BASE_URL?.trim().replace(/\/+$/, '')
+  // Se acepta sin https:// (upk-images.<subdominio>.workers.dev)
+  if (base && !/^[a-z]+:\/\//i.test(base)) base = `https://${base}`
+  return base && /^https:\/\/[^\s'"]+$/.test(base) ? { UPK_IMAGES_BASE_URL: base } : {}
 }
 
 /** Desactivado: sin URI de MongoDB ni webhook, y la orden explícita de no sincronizar. */

@@ -150,3 +150,9 @@ iguales a `UPK_Web/src/lib/pushKinds.ts`; lowStock/payables/receivables/appDown 
 la suscripción (agregado después) cuenta como encendido, y uno que falta en `pushStates` se inicializa sin avisar. 404/410 → se borra la
 suscripción. Resumen en `clients.pushStatus`. Prueba: `POST /api/web/push/test {clientId, endpoint}` (token web),
 que usa el botón *Enviar prueba* de UPK Web (`/api/push/test`).
+
+## Fotos de productos
+`IMAGES_BASE_URL` (opcional; dirección del Worker `upk-images` de Cloudflare R2, = `R2_PUBLIC_BASE_URL` de UPK Web) se
+agrega al env de `/components` como `UPK_IMAGES_BASE_URL` (`imagesEnv` en `lib/components.ts`; solo si está definida, así
+la `revision` no cambia hasta configurarla). UPK Sync 1.8.5+ arma con ella `products.image` (dirección completa para el
+agente de WhatsApp) a partir de `imagePath` (columna `imagen`, la guarda la app con la orden `image` de UPK Web).
