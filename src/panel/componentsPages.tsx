@@ -363,13 +363,15 @@ componentsPages.get('/clients/:clientId', async (c) => {
           )
           : (
             <form method="post" action={`${base}/reset`}
-              onsubmit="return confirm('En el próximo inicio se borrará sync_state.db y el servicio volverá a enviar todo el catálogo a MongoDB. ¿Continuar?')">
-              <button class="danger">Reiniciar estado</button>
+              onsubmit="return confirm('El servicio olvidará lo que ya envió, comparará todo MariaDB con MongoDB y corregirá las diferencias (sin tocar los campos del agente). ¿Continuar?')">
+              <button class="danger">Reconstruir copia</button>
             </form>
           )}
       </div>
-      <p class="muted">Borra <code>sync_state.db</code>, <code>-wal</code> y <code>-shm</code> en el equipo servidor: el servicio
-        olvida lo que ya envió y vuelve a sincronizar todo. Úselo si MongoDB quedó desalineado o se vació.</p>
+      <p class="muted">Borra <code>sync_state.db</code>, <code>-wal</code> y <code>-shm</code> en el equipo servidor. Con el servicio
+        1.9.0+ el siguiente ciclo compara todo MariaDB con MongoDB: envía lo que falta, borra lo que sobra (con el tope de seguridad)
+        y corrige los campos distintos, sin tocar los que agrega el agente. Con versiones anteriores solo reenvía todo (no borra
+        sobrantes). Normalmente no hace falta: la verificación corre sola cada ciclo y cada noche.</p>
 
       <h2>Órdenes de UPK Web</h2>
       <div class="box">

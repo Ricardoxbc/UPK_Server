@@ -39,6 +39,9 @@ MongoDB. Subida: `POST /api/admin/components` (multipart, archivo `package`) o `
 La auditoría nunca guarda la URI. Guía: `../UPK_Launcher/docs/SINCRONIZACION_REMOTA.md`.
 Reinicio del estado: el panel fija `syncService.resetId` (aleatorio); `/components` lo envía como `resetId` y el
 reporte que trae el mismo `resetId` lo limpia (`resetDoneAt`).
+En el panel se llama *Reconstruir copia*: el servicio 1.9.0+ sin estado local compara todo MariaDB con MongoDB (envía lo
+que falta, borra sobrantes con tope y corrige campos distintos sin tocar `images`/`emoji`). Además cada ciclo compara los id
+y cada noche los campos; el resultado llega en `health.verification` (sección *Verificación con MongoDB*).
 
 Página del cliente en Sincronización: URI visible, comando `mongosh` (usuario `upk_<cliente>` con `readWrite` solo en su
 base, clave nueva en cada carga), *Probar webhook* (POST `event:"test"` desde el servidor al webhook guardado) y la

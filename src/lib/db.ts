@@ -274,6 +274,26 @@ export interface SyncTableHealth {
  * Estado de la sincronización según el servicio. Las fechas ya vienen corregidas con el desfase del reloj
  * del equipo (`clockSkewMs` = hora del servidor − hora del equipo al recibirlo).
  */
+/** Por tabla: la última corrección que hizo la verificación y los sobrantes retenidos en el último ciclo. */
+export interface SyncVerificationTable {
+  table: string
+  fixedAt: Date | null
+  /** Faltaban en MongoDB y se enviaron. */
+  missing: number
+  /** Sobraban en MongoDB (sin fila en MariaDB) y se borraron. */
+  orphans: number
+  /** Tenían campos distintos a MariaDB y se corrigieron (revisión completa). */
+  corrected: number
+  /** Sobrantes que no se borraron por ser demasiados (tope de seguridad). */
+  blocked: number
+}
+
+export interface SyncVerification {
+  /** Última revisión completa de los campos (cada noche y tras «Reconstruir copia»). */
+  lastFullAt: Date | null
+  tables: SyncVerificationTable[]
+}
+
 export interface SyncHealth {
   machine: string
   serviceVersion: string
@@ -304,6 +324,8 @@ export interface SyncHealth {
   lastChanges: string | null
   /** Error al revisar las órdenes de UPK Web para copiarlas al instante. */
   watcherError: string | null
+  /** Verificación con MongoDB (servicio 1.9.0+): null en versiones anteriores. */
+  verification: SyncVerification | null
   clockSkewMs: number
   receivedAt: Date
 }

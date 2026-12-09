@@ -1,5 +1,5 @@
 import { MongoClient } from 'mongodb'
-import type { SyncHealth, SyncServiceSettings, SyncTableHealth } from './db.js'
+import type { SyncHealth, SyncServiceSettings, SyncTableHealth, SyncVerification } from './db.js'
 
 /**
  * Estado de la sincronización de UPK Sync. El reporte del Launcher solo dice si el proceso está en pm2: un
@@ -60,8 +60,28 @@ export function parseHealth(body: Record<string, unknown>, now = new Date()): Sy
     lastChangeAt: date(body.lastChangeAt, skew),
     lastChanges: str(body.lastChanges, 400),
     watcherError: str(body.watcherError, 400),
+    verification: parseVerification(body.verification, skew),
     clockSkewMs: skew,
     receivedAt: now,
+  }
+}
+
+function parseVerification(v: unknown, skew: number): SyncVerification | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  const count = (x: unknown) => Math.max(0, Math.trunc(num(x) ?? 0))
+  return {
+    lastFullAt: date(o.lastFullAt, skew),
+    tables: (Array.isArray(o.tables) ? o.tables : []).slice(0, 40)
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+      .map((x) => ({
+        table: str(x.table, 60) ?? '?',
+        fixedAt: date(x.fixedAt, skew),
+        missing: count(x.missing),
+        orphans: count(x.orphans),
+        corrected: count(x.corrected),
+        blocked: count(x.blocked),
+      })),
   }
 }
 

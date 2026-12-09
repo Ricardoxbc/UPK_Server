@@ -1,4 +1,4 @@
-import type { SyncServiceSettings } from '../lib/db.js'
+import type { SyncServiceSettings, SyncVerification } from '../lib/db.js'
 import { ago, HEALTH_LABEL, HEALTH_TAG, healthLevel, type MongoHeartbeat } from '../lib/syncHealth.js'
 import { formatDate } from './layout.js'
 
@@ -18,6 +18,48 @@ export function HealthTag(props: { s: SyncServiceSettings }) {
       <span class={`tag ${HEALTH_TAG[level]}`}>{HEALTH_LABEL[level]}</span>
       {h.lastRunAt && <div class="muted">último ciclo {ago(h.lastRunAt)}</div>}
     </span>
+  )
+}
+
+/** Verificación con MongoDB (servicio 1.9.0+): faltantes, sobrantes y campos corregidos por tabla. */
+function VerificationBox(props: { v: SyncVerification | null }) {
+  const v = props.v
+  const rows = v?.tables.filter((t) => t.fixedAt || t.blocked > 0) ?? []
+  const blocked = rows.filter((t) => t.blocked > 0)
+  return (
+    <>
+      <h3>Verificación con MongoDB</h3>
+      {!v ? (
+        <p class="muted">El servicio no la envía (versión anterior a 1.9.0).</p>
+      ) : (
+        <>
+          <p class="muted">Cada ciclo compara los registros de MariaDB con los de MongoDB: envía los que faltan y borra los que
+            sobran. Cada noche (y tras <i>Reconstruir copia</i>) compara también los campos y corrige los distintos, sin tocar
+            los que agrega el agente (<code>images</code>, <code>emoji</code>…). Última revisión completa: <When d={v.lastFullAt} />.</p>
+          {blocked.length > 0 && <div class="msg warn">Sobrantes retenidos por seguridad en{' '}
+            {blocked.map((t) => `${t.table} (${t.blocked})`).join(', ')}: son demasiados para borrarlos solos. Revise que la URI
+            y la base de MariaDB sean las correctas. Si lo son y esos documentos deben irse, hay que borrarlos a mano en MongoDB
+            (<i>Reconstruir copia</i> respeta el mismo tope).</div>}
+          {rows.length === 0 ? (
+            <p><span class="tag ok">sin desfases</span> <span class="muted">desde que inició el servicio.</span></p>
+          ) : (
+            <table>
+              <thead><tr><th>Tabla</th><th>Última corrección</th><th>Faltaban</th><th>Sobraban</th><th>Corregidos</th><th>Retenidos</th></tr></thead>
+              <tbody>
+                {rows.map((t) => (
+                  <tr>
+                    <td><code>{t.table}</code></td>
+                    <td><When d={t.fixedAt} /></td>
+                    <td class="num">{t.missing}</td><td class="num">{t.orphans}</td><td class="num">{t.corrected}</td>
+                    <td class="num">{t.blocked > 0 ? <b>{t.blocked}</b> : 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </>
   )
 }
 
@@ -85,6 +127,8 @@ export function SyncHealthBox(props: {
           </tbody>
         </table>
       )}
+
+      {h && <VerificationBox v={h.verification} />}
 
       <h3>Latido en la base MongoDB del cliente</h3>
       <p class="muted">Lo escribe el servicio en <code>heartbeats</code> al terminar cada ciclo (también las versiones anteriores
