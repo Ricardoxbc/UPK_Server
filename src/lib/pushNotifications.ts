@@ -158,7 +158,7 @@ async function checkClient(client: Client, mongoUri: string, mongoDb: string, no
         await saveStatus(clientId, now, { subscriptions: subs.length, error: null })
         return 0
       }
-      const r = await deliver(db, subs, messages)
+      const r = await deliver(db, subs, messages, origin(client))
       await saveStatus(clientId, now, { subscriptions: subs.length - r.gone, error: r.lastError, sent: r.sent, failed: r.failed })
       console.log(`[push] ${clientId}: ${messages.map((m) => m.kind).join(', ')} → ${r.sent} enviada(s), ${r.failed} fallida(s)` +
         (r.gone ? `, ${r.gone} suscripción(es) vencida(s) borrada(s)` : ''))
@@ -347,8 +347,17 @@ function sendOptions(m: PushMessage): SendOptions {
   }
 }
 
+/**
+ * Negocio que envía el aviso. Un mismo navegador puede tener abiertos varios negocios en UPK Web (una sola suscripción
+ * push para todos): con esto el service worker abre el aviso en su negocio, no en el que esté abierto, y los avisos
+ * de igual tipo de dos negocios no se reemplazan entre sí.
+ */
+function origin(client: Client): { clientId: string; business: string } {
+  return { clientId: client.clientId, business: client.name || client.clientId }
+}
+
 /** Envía los mensajes a los dispositivos que los eligieron y borra las suscripciones vencidas. */
-async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[]) {
+async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[], from: { clientId: string; business: string }) {
   if (!vapid) throw new Error('Push desactivado')
   let sent = 0
   let failed = 0
@@ -358,7 +367,7 @@ async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[])
     for (const m of messages) {
       if (m.kind !== 'test' && !wants(sub, m.kind)) continue
       if (gone.has(sub.endpoint)) break
-      const r = await sendPush(sub, { title: m.title, body: m.body, url: m.url, tag: m.tag, level: m.level }, vapid.keys, vapid.key, sendOptions(m))
+      const r = await sendPush(sub, { title: m.title, body: m.body, url: m.url, tag: m.tag, level: m.level, ...from }, vapid.keys, vapid.key, sendOptions(m))
       if (r.ok) {
         sent++
       } else if (r.gone) {
@@ -387,7 +396,7 @@ export async function sendTestPush(client: Client, endpoint: string): Promise<Te
     const r = await sendPush(sub, {
       title: 'Notificaciones activadas',
       body: 'Así te avisará UPK Web de productos agotados, deudas vencidas y más.',
-      url: '/mas/notificaciones', tag: 'test', level: 'info',
+      url: '/mas/notificaciones', tag: 'test', level: 'info', ...origin(client),
     }, vapid.keys, vapid.key, { ttl: 600, urgency: 'high' })
     if (r.ok) return { ok: true } as const
     if (r.gone) {
