@@ -47,6 +47,12 @@ export interface Client {
   telemetry?: boolean
   /** UPK Web puede usar la base de MongoDB de este cliente (ver routes/web.ts). undefined = no. */
   webAccess?: boolean
+  /**
+   * Identificador público y aleatorio del negocio (12 caracteres) para todo lo que se ve desde afuera: prefijo de
+   * las fotos en R2 y del catálogo. El clientId sirve para iniciar sesión en UPK Web y nunca debe ser público.
+   * Lo crea la API web la primera vez (ensureMediaId) y no cambia.
+   */
+  mediaId?: string
   /** Titular (persona) al que pertenece este cliente.id; varios servidores de una persona comparten titular. */
   ownerId?: ObjectId | null
   /**
@@ -439,6 +445,7 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('versions').createIndex({ number: 1 })
   await d.collection('clients').createIndex({ clientId: 1 }, { unique: true })
   await d.collection('clients').createIndex({ ownerId: 1 })
+  await d.collection('clients').createIndex({ mediaId: 1 }, { unique: true, partialFilterExpression: { mediaId: { $type: 'string' } } })
   await d.collection('reports').createIndex({ clientId: 1, createdAt: -1 })
   // Los reportes caducan solos a los 180 días
   await d.collection('reports').createIndex({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 3600 })

@@ -116,7 +116,9 @@ la página Launcher. El despliegue automático por webhook de GitHub funciona (p
 `src/routes/web.ts`: `GET /api/web/clients/:clientId` con `Authorization: Bearer <WEB_API_TOKEN>` (comparación en tiempo
 constante; sin `WEB_API_TOKEN` la ruta responde 404). Devuelve `{clientId, name, mongoUri, mongoDb}` desde
 `clients.syncService.env` solo si el cliente está activo y tiene `webAccess: true` (casilla *Acceso web* en Clientes);
-si no, el mismo 404 (no revela si existe); 409 si falta la URI o la base. UPK Web (`../UPK_Web`, Vercel) la usa al iniciar
+si no, el mismo 404 (no revela si existe); 409 si falta la URI o la base. La respuesta trae además `mediaId` (`clients.mediaId`, 12
+caracteres al azar, único, lo crea `ensureMediaId` la primera vez): prefijo público de las fotos en R2 y del catálogo,
+porque el `clientId` sirve para iniciar sesión en UPK Web y no debe aparecer en direcciones públicas. UPK Web (`../UPK_Web`, Vercel) la usa al iniciar
 sesión para conectarse con el usuario de Mongo de ese cliente.
 `/api/v1/components` incluye además `webCommands: {enabled, mongoUri?, mongoDb?}` (`webCommandsFor` en `lib/components.ts`:
 activo + `webAccess` + sincronización activada + URI y base): el Launcher del equipo servidor lo copia a las preferencias de

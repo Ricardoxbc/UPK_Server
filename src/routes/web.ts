@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { config } from '../lib/config.js'
 import { clients } from '../lib/db.js'
@@ -33,13 +33,42 @@ webRoutes.use('*', requireWebToken)
 webRoutes.get('/clients/:clientId', async (c) => {
   const clientId = c.req.param('clientId').trim()
   if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clientId)) return c.json({ error: 'not_found' }, 404)
-  const client = await clients().findOne({ clientId }, { projection: { clientId: 1, name: 1, active: 1, webAccess: 1, 'syncService.env': 1 } })
+  const client = await clients().findOne({ clientId }, { projection: { clientId: 1, name: 1, active: 1, webAccess: 1, mediaId: 1, 'syncService.env': 1 } })
   if (!client || !client.active || client.webAccess !== true) return c.json({ error: 'not_found' }, 404)
   const mongoUri = client.syncService?.env?.UPK_MONGODB_URI?.trim()
   const mongoDb = client.syncService?.env?.UPK_MONGODB_DB?.trim()
   if (!mongoUri || !mongoDb) return c.json({ error: 'not_configured' }, 409)
-  return c.json({ clientId: client.clientId, name: client.name, mongoUri, mongoDb })
+  const mediaId = client.mediaId ?? await ensureMediaId(client.clientId)
+  return c.json({ clientId: client.clientId, name: client.name, mongoUri, mongoDb, mediaId })
 })
+
+/** Letras minúsculas y números sin los que se confunden (0/o, 1/l): 12 caracteres ≈ 60 bits. */
+const MEDIA_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'
+
+function newMediaId(): string {
+  const bytes = randomBytes(12)
+  let out = ''
+  for (const b of bytes) out += MEDIA_ALPHABET[b % MEDIA_ALPHABET.length]
+  return out
+}
+
+/**
+ * Crea el mediaId del cliente si aún no tiene (solo una vez: si dos peticiones llegan juntas, gana la primera y
+ * ambas devuelven el mismo). Reintenta si el aleatorio ya existe (índice único).
+ */
+async function ensureMediaId(clientId: string): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await clients().updateOne({ clientId, mediaId: { $exists: false } }, { $set: { mediaId: newMediaId() } })
+    } catch (e) {
+      if ((e as { code?: number }).code === 11000) continue
+      throw e
+    }
+    const saved = await clients().findOne({ clientId }, { projection: { mediaId: 1 } })
+    if (saved?.mediaId) return saved.mediaId
+  }
+  throw new Error(`No se pudo crear el mediaId de ${clientId}`)
+}
 
 /**
  * Notificación de prueba a un dispositivo suscrito (botón "Enviar prueba" de UPK Web, que ya validó la sesión).
