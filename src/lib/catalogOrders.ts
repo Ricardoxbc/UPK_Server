@@ -42,7 +42,7 @@ export type CreateResult =
 
 interface CatalogSettingsDoc {
   enabled?: boolean
-  products?: { mode?: string; categoryIds?: number[]; priceLevel?: number }
+  products?: { mode?: string; categoryIds?: number[]; priceLevel?: number; stock?: string }
   orders?: { channel?: string; askAddress?: boolean }
 }
 
@@ -200,13 +200,15 @@ export async function createCatalogOrder(input: OrderInput): Promise<CreateResul
   const listedByKey = new Map(flags.map((f) => [f._id, f.listed]))
   const categoryIds = Array.isArray(s.products?.categoryIds) ? s.products.categoryIds : []
 
+  // «No mostrar la disponibilidad»: el comprador no ve qué está agotado, así que la tienda confirma la existencia
+  const checkStock = s.products?.stock !== 'none'
   const items = []
   const unavailable: string[] = []
   for (const { it, key } of keys) {
     const k = `${key.className}:${key.localId}`
     const d = docs.find((x) => x.id_local === key.localId && ((x.className ?? 'Producto') === key.className))
     const price = Number(d?.[priceField]) || 0
-    if (!d || !isListed(s.products?.mode, categoryIds, d.category_local, listedByKey.get(k)) || (Number(d.stock) || 0) <= 0 || price <= 0) {
+    if (!d || !isListed(s.products?.mode, categoryIds, d.category_local, listedByKey.get(k)) || (checkStock && (Number(d.stock) || 0) <= 0) || price <= 0) {
       unavailable.push(it.id)
       continue
     }
