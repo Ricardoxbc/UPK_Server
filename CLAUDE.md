@@ -132,6 +132,11 @@ suspensión). API web: `GET /api/web/clients/:clientId/catalog` → `{allowed, s
 `PUT …/catalog/slug` (403 sin permiso o suspendido, 400 con `message`, 409 ocupada); mismas condiciones que la conexión
 (activo + `webAccess`). El resto de la configuración la guarda UPK Web en la base del negocio (`webSettings` _id
 `catalog` y `catalogItems`).
+Página pública: UPK Web publica `catalogs/<slug>.json` en R2 y la sirve Cloudflare Pages (`UPK_Web/cloudflare/pages`,
+`/c/<slug>`). `lib/catalogPublisher.ts` (con `WEB_APP_URL` + `WEB_API_TOKEN`): cada `CATALOG_REFRESH_MINUTES` (10) saca
+una huella de `products` (cantidad + máximo `updatedAt`, comparada con la anterior en memoria: no depende del reloj del
+equipo) de cada negocio con catálogo y, si cambió (o cada 6 h), llama `POST {WEB_APP_URL}/api/internal/catalog/publish
+{clientId, slug}`. El panel lo pide al momento al suspender/quitar la suspensión y al guardar la fila del cliente.
 
 ## Órdenes web en segundo plano (`src/lib/webCommands.ts`)
 Para clientes cuya app no trae el procesador (versiones viejas o personalizadas), el Launcher ejecuta el app.jar de una

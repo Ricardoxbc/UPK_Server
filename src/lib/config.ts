@@ -37,6 +37,13 @@ export const config = {
   /** Token que usa UPK Web para pedir la conexión de MongoDB de un cliente (/api/web). Sin definir = API apagada. */
   webApiToken: process.env.WEB_API_TOKEN?.trim() || null,
   /**
+   * Catálogo web (lib/catalogPublisher.ts): dirección de UPK Web (sin / final) a la que se pide volver a publicar el
+   * catálogo de un negocio cuando cambian sus productos. Sin ella (o sin WEB_API_TOKEN) el catálogo solo se publica al
+   * guardar desde UPK Web.
+   */
+  webAppUrl: process.env.WEB_APP_URL?.trim().replace(/\/+$/, '') || null,
+  catalogRefreshMinutes: Math.max(2, Number(process.env.CATALOG_REFRESH_MINUTES ?? 10) || 10),
+  /**
    * Host:puerto público del MongoDB de los clientes, con el que el certificado TLS coincide
    * (ej. mongo.xxxx.easypanel.host:3030). El asistente del panel arma las URIs con él y tls=true.
    */

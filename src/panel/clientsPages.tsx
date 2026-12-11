@@ -7,6 +7,7 @@ import { clientVersionKinds, type ClientVersionKind } from '../lib/releases.js'
 import { compareVersions, isValidClientId } from '../lib/version.js'
 import { KindTag, Layout, formatDate } from './layout.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
+import { requestCatalogPublishLater } from '../lib/catalogPublisher.js'
 
 export const clientsPages = new Hono<PanelEnv>()
 
@@ -329,6 +330,12 @@ clientsPages.get('/:clientId/catalog', async (c) => {
   )
 })
 
+/** Pide a UPK Web que actualice la página pública del catálogo (sin esperar la respuesta). */
+async function republishCatalog(clientId: string) {
+  const cl = await clients().findOne({ clientId }, { projection: { clientId: 1, catalog: 1 } })
+  if (cl) requestCatalogPublishLater(cl)
+}
+
 clientsPages.post('/:clientId/catalog/suspend', async (c) => {
   const clientId = c.req.param('clientId')
   const form = await c.req.parseBody()
@@ -340,6 +347,7 @@ clientsPages.post('/:clientId/catalog/suspend', async (c) => {
   })
   if (!r.matchedCount) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
   await audit(c.get('username'), 'client.catalog.suspend', `${clientId}: ${reason}`)
+  await republishCatalog(clientId)
   return redirectWith(c, base, 'ok', 'Catálogo suspendido.')
 })
 
@@ -350,6 +358,7 @@ clientsPages.post('/:clientId/catalog/resume', async (c) => {
   })
   if (!r.matchedCount) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
   await audit(c.get('username'), 'client.catalog.resume', clientId)
+  await republishCatalog(clientId)
   return redirectWith(c, catalogHref(clientId), 'ok', 'Suspensión quitada.')
 })
 
@@ -371,5 +380,7 @@ clientsPages.post('/:clientId', async (c) => {
   if (!result.matchedCount) return redirectWith(c, backTo, 'error', 'Cliente no encontrado')
   await audit(c.get('username'), 'client.update',
     `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}, web=${changes.webAccess}, catálogo=${changes['catalog.allowed']}, titular=${ownerId?.toHexString() ?? '-'}`)
+  // Sin permiso, inactivo o sin acceso web: UPK Web retira la página pública (y la vuelve a poner al devolverlo)
+  await republishCatalog(clientId)
   return redirectWith(c, backTo, 'ok', `Cliente ${clientId} guardado.`)
 })
