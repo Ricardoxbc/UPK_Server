@@ -147,7 +147,8 @@ _id `catalogOrderSeq`, `token` aleatorio para la página del comprador, precios 
 `unavailable` si un producto no está en el catálogo, agotado o sin precio). Límites en memoria: 4 por IP cada 10 min,
 60 por negocio por hora, 300 pendientes. Aviso push inmediato `catalogOrders` (`sendCatalogOrderPush`, también en el
 silencio nocturno). `GET /api/catalog/orders/status?slug&token` (la página lo cachea 20 s) → estado
-new/seen/held/invoiced/discarded, sin teléfono ni dirección. UPK Web los atiende (Ventas › Pedidos) y pone
+new/seen/held/invoiced/discarded más `delivery` (shipped/delivered: «En ruta»/«Entregado», lo marca UPK Web en el
+pedido apartado o facturado), sin teléfono ni dirección. UPK Web los atiende (Ventas › Pedidos) y pone
 `expireAt` (+90 días, índice TTL) al facturar o descartar.
 
 ## Órdenes web en segundo plano (`src/lib/webCommands.ts`)

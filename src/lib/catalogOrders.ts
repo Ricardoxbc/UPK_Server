@@ -258,6 +258,8 @@ async function ensureIndexes(key: string, db: Db) {
 export interface OrderStatusView {
   number: number
   status: 'new' | 'seen' | 'held' | 'invoiced' | 'discarded'
+  /** Entrega que marca el negocio en UPK Web (Ventas › Pedidos): en ruta o entregado. */
+  delivery: 'shipped' | 'delivered' | null
   createdAt: string
   buyer: string
   items: { name: string; qty: number; price: number }[]
@@ -276,6 +278,7 @@ export async function catalogOrderStatus(slug: string, token: string): Promise<O
   return {
     number: o.number,
     status,
+    delivery: o.status !== 'discarded' && (o.delivery === 'shipped' || o.delivery === 'delivered') ? o.delivery : null,
     createdAt: (o.createdAt as Date).toISOString(),
     buyer: String(o.buyer?.name ?? ''),
     items: (o.items as { name: string; qty: number; price: number }[]).map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
