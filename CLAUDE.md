@@ -6,7 +6,8 @@ Servidor de versiones/actualizaciones que consulta **UPK Launcher** (`../UPK_Lau
 ## Reglas del dueño
 - **Código en inglés y camelCase** (identificadores, archivos, rutas, JSON, campos de Mongo, variables de entorno).
   Solo comentarios, textos de la interfaz y explicaciones en español.
-- VPS con EasyPanel, ~1 GB libre → **ligero** (Hono, sin Next.js/Spring; límite 128 MB, `--max-old-space-size=96`).
+- VPS con EasyPanel (7,8 GB compartidos con los n8n de los agentes) → **ligero** (Hono, sin Next.js/Spring; contenedor con
+  límite 256 MB, `--max-old-space-size=160`). Mongo (`aury`): `--wiredTigerCacheSizeGB 0.5`, límite 1 GB y `requireTLS`.
 - MongoDB existente (driver oficial, sin ORM). Jar en disco (`DATA_DIR`), nunca completos en memoria (busboy + streams).
 - La clave privada **nunca** llega al servidor; solo `PUBLIC_KEY_B64` (= `update_public_key.b64` del Launcher).
 - **Cada cliente tiene su propia versión (personalizada)**. Una versión existe solo para sus `clientIds`. Nunca se

@@ -95,7 +95,7 @@ Panel: http://127.0.0.1:3000/panel · Salud: `/health`
 4. **Dominio**: la URL https que ofrece EasyPanel; puerto interno `3000`.
 5. **Variables de entorno** (ver `.env.example`): `MONGO_URL`, `MONGO_DB`, `SESSION_SECRET`,
    `PUBLIC_KEY_B64`, `BASE_URL`, `ADMIN_USER`, `ADMIN_PASSWORD`.
-6. **Recursos**: límite de memoria 128 MB.
+6. **Recursos**: límite de memoria 256 MB (Node usa `--max-old-space-size=160`).
 7. Desplegar, entrar al panel con el administrador inicial y **quitar `ADMIN_PASSWORD`**.
    (Para restablecer una clave: consola del servicio → `npm run create-admin -- <usuario> <clave>`.)
 8. Panel → **Tokens** → crear un token de publicación para la PC de desarrollo.
