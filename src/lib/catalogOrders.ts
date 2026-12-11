@@ -33,7 +33,8 @@ export interface OrderInput {
   ip: string
   buyer: { name: string; phone: string; address: string }
   note: string
-  items: { id: string; qty: number }[]
+  /** variant: lo que eligió el comprador en el catálogo («Negro · 128 GB»), detalles de UPK Web. */
+  items: { id: string; qty: number; variant?: string }[]
 }
 
 export type CreateResult =
@@ -131,20 +132,24 @@ export function readOrderInput(body: unknown): OrderInput | null {
   const buyer = (b.buyer && typeof b.buyer === 'object' ? b.buyer : {}) as Record<string, unknown>
   const items = Array.isArray(b.items) ? b.items : []
   if (items.length === 0 || items.length > MAX_ITEMS) return null
-  const merged = new Map<string, number>()
+  // Mismo producto con otra elección (color, talla…) = otra línea
+  const merged = new Map<string, { id: string; qty: number; variant: string }>()
   for (const raw of items) {
     const it = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
     const id = typeof it.id === 'string' ? it.id.trim() : ''
     const qty = Number(it.qty)
     if (!productKey(id) || !Number.isFinite(qty) || qty <= 0 || qty > MAX_QTY) return null
-    merged.set(id, Math.min(MAX_QTY, (merged.get(id) ?? 0) + Math.round(qty * 1000) / 1000))
+    const variant = clean(it.variant, 80)
+    const line = merged.get(`${id}|${variant}`) ?? { id, qty: 0, variant }
+    line.qty = Math.min(MAX_QTY, line.qty + Math.round(qty * 1000) / 1000)
+    merged.set(`${id}|${variant}`, line)
   }
   const input: OrderInput = {
     slug: clean(b.slug, 40).toLowerCase(),
     ip: clean(b.ip, 64),
     buyer: { name: clean(buyer.name, 60), phone: clean(buyer.phone, 30), address: clean(buyer.address, 160) },
     note: clean(b.note, 280),
-    items: [...merged].map(([id, qty]) => ({ id, qty })),
+    items: [...merged.values()].map(({ id, qty, variant }) => (variant ? { id, qty, variant } : { id, qty })),
   }
   if (input.buyer.name.length < 2 || !/\d{7,}/.test(input.buyer.phone.replace(/\D/g, ''))) return null
   return input
@@ -216,6 +221,7 @@ export async function createCatalogOrder(input: OrderInput): Promise<CreateResul
     items.push({
       key: k, id: it.id, name: clean(d.description, 160), qty,
       price: round2(price), priceBs: round2(Number(d[`${priceField}Bs`]) || 0),
+      ...(it.variant ? { variant: it.variant } : {}),
     })
   }
   if (unavailable.length) {
@@ -264,7 +270,7 @@ export interface OrderStatusView {
   delivery: 'shipped' | 'delivered' | null
   createdAt: string
   buyer: string
-  items: { name: string; qty: number; price: number }[]
+  items: { name: string; qty: number; price: number; variant?: string }[]
   totalUsd: number
 }
 
@@ -283,7 +289,8 @@ export async function catalogOrderStatus(slug: string, token: string): Promise<O
     delivery: o.status !== 'discarded' && (o.delivery === 'shipped' || o.delivery === 'delivered') ? o.delivery : null,
     createdAt: (o.createdAt as Date).toISOString(),
     buyer: String(o.buyer?.name ?? ''),
-    items: (o.items as { name: string; qty: number; price: number }[]).map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
+    items: (o.items as { name: string; qty: number; price: number; variant?: string }[])
+      .map((i) => ({ name: i.name, qty: i.qty, price: i.price, ...(i.variant ? { variant: i.variant } : {}) })),
     totalUsd: o.totalUsd,
   }
 }

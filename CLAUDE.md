@@ -145,7 +145,8 @@ condiciones que `webCommandsFor` + catálogo permitido y no suspendido + `webSet
 `orders.channel` upk/both. Se guarda en la base del negocio (`catalogOrders`: número correlativo en `webSettings`
 _id `catalogOrderSeq`, `token` aleatorio para la página del comprador, precios del nivel del catálogo; 409 con
 `unavailable` si un producto no está en el catálogo, agotado o sin precio; con `products.stock: none` no se revisa
-la existencia). Límites en memoria: 4 por IP cada 10 min,
+la existencia; cada línea puede traer `variant` ≤ 80, lo que eligió el comprador —color/opción de los detalles de UPK Web—, y
+el mismo producto con otra elección es otra línea). Límites en memoria: 4 por IP cada 10 min,
 60 por negocio por hora, 300 pendientes. Aviso push inmediato `catalogOrders` (`sendCatalogOrderPush`, también en el
 silencio nocturno). `GET /api/catalog/orders/status?slug&token` (la página lo cachea 20 s) → estado
 new/seen/held/invoiced/discarded más `delivery` (shipped/delivered: «En ruta»/«Entregado», lo marca UPK Web en el
