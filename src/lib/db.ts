@@ -53,6 +53,8 @@ export interface Client {
    * Lo crea la API web la primera vez (ensureMediaId) y no cambia.
    */
   mediaId?: string
+  /** Catálogo web (lib/catalog.ts): permiso de soporte, suspensión y dirección pública. */
+  catalog?: CatalogAccess
   /** Titular (persona) al que pertenece este cliente.id; varios servidores de una persona comparten titular. */
   ownerId?: ObjectId | null
   /**
@@ -70,6 +72,18 @@ export interface Client {
   webCommandsStatus?: ComponentStatus | null
   /** Último ciclo de notificaciones push de este negocio (lib/pushNotifications.ts). */
   pushStatus?: PushStatus
+}
+
+export interface CatalogAccess {
+  /** Soporte deja que el negocio active su catálogo (casilla «Catálogo web» en Clientes). undefined = no. */
+  allowed?: boolean
+  /** Dirección pública (upk-web.pages.dev/c/<slug>); única entre todos los negocios. La elige el negocio. */
+  slug?: string
+  slugChangedAt?: Date
+  /** Suspendido por soporte (con texto = suspendido): el negocio ve el motivo y no puede reactivarlo. */
+  suspendedReason?: string | null
+  suspendedAt?: Date | null
+  suspendedBy?: string | null
 }
 
 export interface PushStatus {
@@ -446,6 +460,7 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('clients').createIndex({ clientId: 1 }, { unique: true })
   await d.collection('clients').createIndex({ ownerId: 1 })
   await d.collection('clients').createIndex({ mediaId: 1 }, { unique: true, partialFilterExpression: { mediaId: { $type: 'string' } } })
+  await d.collection('clients').createIndex({ 'catalog.slug': 1 }, { unique: true, partialFilterExpression: { 'catalog.slug': { $type: 'string' } } })
   await d.collection('reports').createIndex({ clientId: 1, createdAt: -1 })
   // Los reportes caducan solos a los 180 días
   await d.collection('reports').createIndex({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 3600 })

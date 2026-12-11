@@ -124,6 +124,15 @@ sesión para conectarse con el usuario de Mongo de ese cliente.
 activo + `webAccess` + sincronización activada + URI y base): el Launcher del equipo servidor lo copia a las preferencias de
 la app (`_web_comandos_`, `_mongo_uri_`, `_mongo_db_`) para encender o apagar su procesador de órdenes.
 
+## Catálogo web (`src/lib/catalog.ts`)
+UPK Server guarda solo lo que no decide el negocio, en `clients.catalog`: `allowed` (casilla *Catálogo web* en Clientes),
+`slug` (dirección pública `/c/<slug>`, índice único parcial; `slugProblem`: 3–40 `[a-z0-9-]`, palabras reservadas y nunca
+parecida al `clientId`) y `suspendedReason/At/By` (página `/panel/clients/:id/catalog`: suspender con motivo o quitar la
+suspensión). API web: `GET /api/web/clients/:clientId/catalog` → `{allowed, suspended, slug, mediaId}` y
+`PUT …/catalog/slug` (403 sin permiso o suspendido, 400 con `message`, 409 ocupada); mismas condiciones que la conexión
+(activo + `webAccess`). El resto de la configuración la guarda UPK Web en la base del negocio (`webSettings` _id
+`catalog` y `catalogItems`).
+
 ## Órdenes web en segundo plano (`src/lib/webCommands.ts`)
 Para clientes cuya app no trae el procesador (versiones viejas o personalizadas), el Launcher ejecuta el app.jar de una
 versión general con `comandosweb.HeadlessRunner` en el pm2 de UPK Sync (ver `WebCommandsService` del Launcher).

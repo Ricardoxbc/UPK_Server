@@ -59,6 +59,7 @@ const hasPendingVersion = (cl: Client, stats: ClientStats) => {
 
 export const ownerHref = (id: ObjectId) => `/panel/owners/${id.toHexString()}`
 export const syncHref = (clientId: string) => `/panel/components/clients/${encodeURIComponent(clientId)}`
+export const catalogHref = (clientId: string) => `/panel/clients/${encodeURIComponent(clientId)}/catalog`
 
 /**
  * Titulares y clientes sueltos en un solo orden alfabético; los clientes con titular van en su grupo.
@@ -88,7 +89,9 @@ export function ClientRow(props: { cl: Client; stats: ClientStats; owners: Owner
   return (
     <tr>
       <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div>{!cl.active && <span class="tag inactive">inactivo</span>}
-        <div><a href={syncHref(cl.clientId)}>sincronización</a></div></td>
+        <div><a href={syncHref(cl.clientId)}>sincronización</a>
+          {cl.catalog?.allowed === true && <> · <a href={catalogHref(cl.clientId)}>catálogo</a></>}</div>
+        {cl.catalog?.suspendedReason && <span class="tag failed">catálogo suspendido</span>}</td>
       <td>{cl.lastVersion ?? '—'} <KindTag kind={stats.kinds.get(cl.clientId) ?? 'unknown'} /></td>
       <td>{next ?? <span class="muted">ninguna</span>}{hasPendingVersion(cl, stats) && <span class="tag mandatory">pendiente</span>}
         <div><a href={`/panel/versions?clientId=${encodeURIComponent(cl.clientId)}`}>ver versiones</a></div></td>
@@ -108,6 +111,7 @@ export function ClientRow(props: { cl: Client; stats: ClientStats; owners: Owner
           <label><input type="checkbox" name="active" checked={cl.active} /> Activo</label>
           <label title="Guardar qué equipos usan este cliente.id"><input type="checkbox" name="telemetry" checked={cl.telemetry !== false} /> Registrar equipos</label>
           <label title="UPK Web puede usar la base de MongoDB de la sincronización de este cliente"><input type="checkbox" name="webAccess" checked={cl.webAccess === true} /> Acceso web</label>
+          <label title="El negocio puede activar su catálogo web desde UPK Web (Más › Catálogo web)"><input type="checkbox" name="catalogAllowed" checked={cl.catalog?.allowed === true} /> Catálogo web</label>
           <button>Guardar</button>
         </form>
       </td>
@@ -275,6 +279,80 @@ clientsPages.post('/:clientId/machines/clear', async (c) => {
   return redirectWith(c, `/panel/clients/${encodeURIComponent(clientId)}/machines`, 'ok', `Registro borrado (${r.deletedCount}).`)
 })
 
+/**
+ * Catálogo web del cliente: dirección, mediaId y suspensión. Habilitarlo es la casilla «Catálogo web» de Clientes;
+ * la configuración (marca, productos, pedidos) la hace el negocio en UPK Web.
+ */
+clientsPages.get('/:clientId/catalog', async (c) => {
+  const clientId = c.req.param('clientId')
+  const cl = await clients().findOne({ clientId })
+  if (!cl) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  const cat = cl.catalog ?? {}
+  const base = catalogHref(clientId)
+  const state = cat.suspendedReason
+    ? <span class="tag failed">suspendido por soporte</span>
+    : cat.allowed
+      ? <span class="tag updated">habilitado</span>
+      : <span class="tag inactive">sin habilitar</span>
+  return c.html(
+    <Layout title={`Catálogo · ${clientId}`} username={c.get('username')} active="/panel/clients" ok={query(c, 'ok')} error={query(c, 'error')}>
+      <p><a href="/panel/clients">← Clientes</a></p>
+      <h1>{clientId} <span class="muted">{cl.name}</span></h1>
+      <h2>Catálogo web {state}</h2>
+      <p class="muted">El negocio lo activa, lo pausa y lo configura desde UPK Web (Más › Catálogo web) si está habilitado
+        aquí. Al suspenderlo, el negocio ve el motivo y no puede reactivarlo; sus clientes ven «Catálogo no disponible».</p>
+      <table>
+        <tbody>
+          <tr><th>Habilitado</th><td>{cat.allowed ? 'Sí' : 'No'} <span class="muted">(casilla «Catálogo web» en Clientes)</span>
+            {!cl.webAccess && <div><span class="tag failed">sin acceso web</span> <span class="muted">sin «Acceso web» el negocio no puede entrar a configurarlo</span></div>}</td></tr>
+          <tr><th>Dirección</th><td>{cat.slug ? <code>/c/{cat.slug}</code> : <span class="muted">el negocio aún no la eligió</span>}
+            {cat.slugChangedAt && <span class="muted"> · {formatDate(cat.slugChangedAt)}</span>}</td></tr>
+          <tr><th>mediaId</th><td>{cl.mediaId ? <code>{cl.mediaId}</code> : <span class="muted">se crea al primer inicio de sesión en UPK Web</span>}
+            <div class="muted">Prefijo público de sus fotos y su catálogo (nunca el cliente.id).</div></td></tr>
+          {cat.suspendedReason && <tr><th>Suspendido</th><td>«{cat.suspendedReason}»
+            <div class="muted">{formatDate(cat.suspendedAt ?? null)}{cat.suspendedBy ? ` · ${cat.suspendedBy}` : ''}</div></td></tr>}
+        </tbody>
+      </table>
+      {cat.suspendedReason ? (
+        <form method="post" action={`${base}/resume`} class="actions box" style="margin-top:12px">
+          <span>El negocio podrá volver a activarlo.</span>
+          <button class="primary">Quitar la suspensión</button>
+        </form>
+      ) : (
+        <form method="post" action={`${base}/suspend`} class="actions box" style="margin-top:12px"
+          onsubmit="return confirm('¿Suspender el catálogo de este negocio? Sus clientes verán «Catálogo no disponible».')">
+          <input name="reason" required maxlength={160} size={40} placeholder="Motivo (lo ve el negocio, no sus clientes)" />
+          <button class="danger">Suspender catálogo</button>
+        </form>
+      )}
+    </Layout>,
+  )
+})
+
+clientsPages.post('/:clientId/catalog/suspend', async (c) => {
+  const clientId = c.req.param('clientId')
+  const form = await c.req.parseBody()
+  const reason = String(form.reason ?? '').trim().replace(/\s+/g, ' ').slice(0, 160)
+  const base = catalogHref(clientId)
+  if (!reason) return redirectWith(c, base, 'error', 'Escriba el motivo: el negocio lo verá en UPK Web.')
+  const r = await clients().updateOne({ clientId }, {
+    $set: { 'catalog.suspendedReason': reason, 'catalog.suspendedAt': new Date(), 'catalog.suspendedBy': c.get('username') },
+  })
+  if (!r.matchedCount) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), 'client.catalog.suspend', `${clientId}: ${reason}`)
+  return redirectWith(c, base, 'ok', 'Catálogo suspendido.')
+})
+
+clientsPages.post('/:clientId/catalog/resume', async (c) => {
+  const clientId = c.req.param('clientId')
+  const r = await clients().updateOne({ clientId }, {
+    $set: { 'catalog.suspendedReason': null, 'catalog.suspendedAt': null, 'catalog.suspendedBy': null },
+  })
+  if (!r.matchedCount) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), 'client.catalog.resume', clientId)
+  return redirectWith(c, catalogHref(clientId), 'ok', 'Suspensión quitada.')
+})
+
 clientsPages.post('/:clientId', async (c) => {
   const clientId = c.req.param('clientId')
   const form = await c.req.parseBody()
@@ -287,11 +365,11 @@ clientsPages.post('/:clientId', async (c) => {
   }
   const changes = {
     name: String(form.name ?? '').trim().slice(0, 100), active: form.active === 'on', telemetry: form.telemetry === 'on',
-    webAccess: form.webAccess === 'on', ownerId,
+    webAccess: form.webAccess === 'on', ownerId, 'catalog.allowed': form.catalogAllowed === 'on',
   }
   const result = await clients().updateOne({ clientId }, { $set: changes })
   if (!result.matchedCount) return redirectWith(c, backTo, 'error', 'Cliente no encontrado')
   await audit(c.get('username'), 'client.update',
-    `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}, web=${changes.webAccess}, titular=${ownerId?.toHexString() ?? '-'}`)
+    `${clientId}: activo=${changes.active}, equipos=${changes.telemetry}, web=${changes.webAccess}, catálogo=${changes['catalog.allowed']}, titular=${ownerId?.toHexString() ?? '-'}`)
   return redirectWith(c, backTo, 'ok', `Cliente ${clientId} guardado.`)
 })

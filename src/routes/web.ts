@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { config } from '../lib/config.js'
+import { catalogStatus, setCatalogSlug } from '../lib/catalog.js'
 import { clients } from '../lib/db.js'
 import { sendTestPush } from '../lib/pushNotifications.js'
 
@@ -40,6 +41,43 @@ webRoutes.get('/clients/:clientId', async (c) => {
   if (!mongoUri || !mongoDb) return c.json({ error: 'not_configured' }, 409)
   const mediaId = client.mediaId ?? await ensureMediaId(client.clientId)
   return c.json({ clientId: client.clientId, name: client.name, mongoUri, mongoDb, mediaId })
+})
+
+/** Cliente con acceso web (mismas condiciones que la conexión); null = 404 sin decir por qué. */
+async function webClient(rawId: string) {
+  const clientId = rawId.trim()
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clientId)) return null
+  const client = await clients().findOne({ clientId }, { projection: { clientId: 1, active: 1, webAccess: 1, mediaId: 1, catalog: 1 } })
+  return client && client.active && client.webAccess === true ? client : null
+}
+
+/**
+ * Estado del catálogo web del negocio (Más › Catálogo web de UPK Web): si soporte lo habilitó o lo suspendió y su
+ * dirección. La configuración del catálogo la guarda UPK Web en la base del negocio.
+ */
+webRoutes.get('/clients/:clientId/catalog', async (c) => {
+  const client = await webClient(c.req.param('clientId'))
+  if (!client) return c.json({ error: 'not_found' }, 404)
+  const mediaId = client.mediaId ?? await ensureMediaId(client.clientId)
+  return c.json({ ...catalogStatus(client), mediaId })
+})
+
+/**
+ * Cambia la dirección del catálogo. Body: { slug }. 403 si soporte no lo habilitó o lo suspendió; 400 con el
+ * motivo si la dirección no sirve; 409 si otro negocio ya la tiene.
+ */
+webRoutes.put('/clients/:clientId/catalog/slug', async (c) => {
+  const client = await webClient(c.req.param('clientId'))
+  if (!client) return c.json({ error: 'not_found' }, 404)
+  const status = catalogStatus(client)
+  if (!status.allowed || status.suspended) return c.json({ error: 'not_allowed' }, 403)
+  const body = await c.req.json().catch(() => null) as { slug?: unknown } | null
+  const slug = typeof body?.slug === 'string' ? body.slug.trim().toLowerCase() : ''
+  if (slug === status.slug) return c.json({ ok: true, slug })
+  const r = await setCatalogSlug(client.clientId, slug)
+  if (r.ok) return c.json({ ok: true, slug: r.slug })
+  if (r.error === 'taken') return c.json({ error: 'slug_taken', message: 'Otro negocio ya usa esa dirección.' }, 409)
+  return c.json({ error: 'invalid_slug', message: r.message }, 400)
 })
 
 /** Letras minúsculas y números sin los que se confunden (0/o, 1/l): 12 caracteres ≈ 60 bits. */
