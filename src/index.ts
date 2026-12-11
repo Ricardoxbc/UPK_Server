@@ -9,6 +9,8 @@ import { checkDataDirWritable, cleanTempFiles, fileStatus } from './lib/storage.
 import { publicRoutes } from './routes/public.js'
 import { adminRoutes } from './routes/admin.js'
 import { webRoutes } from './routes/web.js'
+import { catalogOrderRoutes } from './routes/catalogOrders.js'
+import { closeOrderConnections } from './lib/catalogOrders.js'
 import { panel } from './panel/index.js'
 import { startPushNotifications, stopPushNotifications } from './lib/pushNotifications.js'
 import { startCatalogPublisher, stopCatalogPublisher } from './lib/catalogPublisher.js'
@@ -39,6 +41,7 @@ app.get('/health', (c) => c.json({ ok: true }))
 app.route('/api/v1', publicRoutes)
 app.route('/api/admin', adminRoutes)
 app.route('/api/web', webRoutes)
+app.route('/api/catalog', catalogOrderRoutes)
 app.route('/panel', panel)
 
 app.onError((e, c) => {
@@ -92,6 +95,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     stopPushNotifications()
     stopCatalogPublisher()
+    void closeOrderConnections()
     server.close()
     disconnect().finally(() => process.exit(0))
   })

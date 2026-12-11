@@ -14,6 +14,8 @@ import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, 
  *   - payables: deudas con proveedores que vencieron (administradores).
  *   - receivables: cuentas por cobrar cuyo plazo venció (administradores).
  *   - appDown: la app del negocio dejó de procesar las órdenes web (administradores).
+ *   - catalogOrders: pedido nuevo del catálogo web (todos los usuarios). No se revisa: lo envía al momento
+ *     lib/catalogOrders.ts al recibir el pedido, también en el horario de silencio (un cliente está esperando).
  * Los `kinds` son los mismos de UPK Web (src/lib/pushKinds.ts): si se agrega uno allá, agregarlo aquí.
  *
  * Horario de silencio de 21:00 a 7:00 (PUSH_TIMEZONE): no se envía ni se marca nada como avisado, así la primera
@@ -21,8 +23,10 @@ import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, 
  * todo lo que ya estaba agotado o vencido).
  */
 
-export type PushKind = 'outOfStock' | 'lowStock' | 'payables' | 'receivables' | 'appDown'
-const ADMIN_ONLY: Record<PushKind, boolean> = { outOfStock: false, lowStock: true, payables: true, receivables: true, appDown: true }
+export type PushKind = 'outOfStock' | 'lowStock' | 'payables' | 'receivables' | 'appDown' | 'catalogOrders'
+const ADMIN_ONLY: Record<PushKind, boolean> = {
+  outOfStock: false, lowStock: true, payables: true, receivables: true, appDown: true, catalogOrders: false,
+}
 
 const QUIET_FROM = 21
 const QUIET_TO = 7
@@ -341,6 +345,7 @@ function sendOptions(m: PushMessage): SendOptions {
   return {
     // "La app no responde" pierde sentido después de unas horas; lo demás sigue valiendo un día
     ttl: m.kind === 'appDown' ? 4 * 3600 : 24 * 3600,
+    // Pedido: cada uno es distinto, no se reemplazan entre sí (el tag lleva el número)
     urgency: m.level === 'error' ? 'high' : 'normal',
     // Un mensaje pendiente del mismo tipo (dispositivo apagado) se reemplaza por el nuevo
     topic: m.tag,
@@ -380,6 +385,21 @@ async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[],
   }
   if (gone.size > 0) await db.collection('pushSubscriptions').deleteMany({ endpoint: { $in: [...gone] } })
   return { sent, failed, gone: gone.size, lastError }
+}
+
+/** Aviso al momento de un pedido nuevo del catálogo (lib/catalogOrders.ts). Nunca lanza por un dispositivo. */
+export async function sendCatalogOrderPush(client: Client, db: Db, o: {
+  number: number; totalUsd: number; buyer: string; items: number; note: string
+}): Promise<void> {
+  if (!vapid) return
+  const subs = await db.collection<SubscriptionDoc>('pushSubscriptions')
+    .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1 } }).toArray()
+  if (!subs.length) return
+  const body = joinParts(o.buyer, plural(o.items, '1 producto', 'productos'), o.note ? `«${o.note.slice(0, 80)}»` : null)
+  await deliver(db, subs, [{
+    kind: 'catalogOrders', title: `Pedido nuevo del catálogo · ${money(o.totalUsd)}`, body,
+    url: `/ventas/pedidos?n=${o.number}`, tag: `catalogOrder-${o.number}`, level: 'warning',
+  }], origin(client))
 }
 
 export type TestResult = { ok: true } | { ok: false; error: 'disabled' | 'not_found' | 'gone' | 'failed'; detail?: string }

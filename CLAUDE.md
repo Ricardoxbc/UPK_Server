@@ -138,6 +138,18 @@ una huella de `products` (cantidad + máximo `updatedAt`, comparada con la anter
 equipo) de cada negocio con catálogo y, si cambió (o cada 6 h), llama `POST {WEB_APP_URL}/api/internal/catalog/publish
 {clientId, slug}`. El panel lo pide al momento al suspender/quitar la suspensión y al guardar la fila del cliente.
 
+## Pedidos del catálogo (`src/lib/catalogOrders.ts` + `src/routes/catalogOrders.ts`)
+El comprador envía «directo a la tienda» a la función de Pages (`/c/<slug>/pedido/enviar`), que verifica Turnstile y
+reenvía a `POST /api/catalog/orders` con `Authorization: Bearer CATALOG_ORDERS_TOKEN` (sin la variable, 404). Mismas
+condiciones que `webCommandsFor` + catálogo permitido y no suspendido + `webSettings` catalog `settings.enabled` y
+`orders.channel` upk/both. Se guarda en la base del negocio (`catalogOrders`: número correlativo en `webSettings`
+_id `catalogOrderSeq`, `token` aleatorio para la página del comprador, precios del nivel del catálogo; 409 con
+`unavailable` si un producto no está en el catálogo, agotado o sin precio). Límites en memoria: 4 por IP cada 10 min,
+60 por negocio por hora, 300 pendientes. Aviso push inmediato `catalogOrders` (`sendCatalogOrderPush`, también en el
+silencio nocturno). `GET /api/catalog/orders/status?slug&token` (la página lo cachea 20 s) → estado
+new/seen/held/invoiced/discarded, sin teléfono ni dirección. UPK Web los atiende (Ventas › Pedidos) y pone
+`expireAt` (+90 días, índice TTL) al facturar o descartar.
+
 ## Órdenes web en segundo plano (`src/lib/webCommands.ts`)
 Para clientes cuya app no trae el procesador (versiones viejas o personalizadas), el Launcher ejecuta el app.jar de una
 versión general con `comandosweb.HeadlessRunner` en el pm2 de UPK Sync (ver `WebCommandsService` del Launcher).

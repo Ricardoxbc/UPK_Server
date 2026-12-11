@@ -44,6 +44,11 @@ export const config = {
   webAppUrl: process.env.WEB_APP_URL?.trim().replace(/\/+$/, '') || null,
   catalogRefreshMinutes: Math.max(2, Number(process.env.CATALOG_REFRESH_MINUTES ?? 10) || 10),
   /**
+   * Pedidos del catálogo (routes/catalogOrders.ts): secreto que comparte con Cloudflare Pages, que reenvía aquí los
+   * pedidos ya verificados con Turnstile. Sin definir = la API de pedidos no existe (404).
+   */
+  catalogOrdersToken: process.env.CATALOG_ORDERS_TOKEN?.trim() || null,
+  /**
    * Host:puerto público del MongoDB de los clientes, con el que el certificado TLS coincide
    * (ej. mongo.xxxx.easypanel.host:3030). El asistente del panel arma las URIs con él y tls=true.
    */
@@ -69,6 +74,10 @@ export const config = {
 
 if (config.webApiToken !== null && config.webApiToken.length < 32) {
   throw new Error('WEB_API_TOKEN debe tener al menos 32 caracteres')
+}
+
+if (config.catalogOrdersToken !== null && config.catalogOrdersToken.length < 32) {
+  throw new Error('CATALOG_ORDERS_TOKEN debe tener al menos 32 caracteres')
 }
 
 if (config.sessionSecret.length < 32) {
