@@ -35,13 +35,25 @@ webRoutes.use('*', requireWebToken)
 webRoutes.get('/clients/:clientId', async (c) => {
   const clientId = c.req.param('clientId').trim()
   if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clientId)) return c.json({ error: 'not_found' }, 404)
-  const client = await clients().findOne({ clientId }, { projection: { clientId: 1, name: 1, active: 1, webAccess: 1, mediaId: 1, 'syncService.env': 1 } })
+  const client = await clients().findOne({ clientId }, {
+    projection: {
+      clientId: 1, name: 1, active: 1, webAccess: 1, mediaId: 1, 'syncService.env': 1, telemetry: 1,
+      webSessionsRevokedAt: 1, webRevokedBrowsers: 1,
+    },
+  })
   if (!client || !client.active || client.webAccess !== true) return c.json({ error: 'not_found' }, 404)
   const mongoUri = client.syncService?.env?.UPK_MONGODB_URI?.trim()
   const mongoDb = client.syncService?.env?.UPK_MONGODB_DB?.trim()
   if (!mongoUri || !mongoDb) return c.json({ error: 'not_configured' }, 409)
   const mediaId = client.mediaId ?? await ensureMediaId(client.clientId)
-  return c.json({ clientId: client.clientId, name: client.name, mongoUri, mongoDb, mediaId })
+  // telemetry: «Registrar equipos» (UPK Web guarda los navegadores y los minutos de uso en la base del negocio).
+  // sessionsRevokedAt / revokedBrowsers: «Cerrar sesiones web» y «Cerrar» de un navegador (panel › Equipos web).
+  return c.json({
+    clientId: client.clientId, name: client.name, mongoUri, mongoDb, mediaId,
+    telemetry: client.telemetry !== false,
+    sessionsRevokedAt: client.webSessionsRevokedAt ? client.webSessionsRevokedAt.toISOString() : null,
+    revokedBrowsers: client.webRevokedBrowsers ?? [],
+  })
 })
 
 /** Cliente con acceso web (mismas condiciones que la conexión); null = 404 sin decir por qué. */

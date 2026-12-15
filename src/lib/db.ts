@@ -48,6 +48,13 @@ export interface Client {
   /** UPK Web puede usar la base de MongoDB de este cliente (ver routes/web.ts). undefined = no. */
   webAccess?: boolean
   /**
+   * «Cerrar sesiones web»: las sesiones de UPK Web iniciadas antes de esta fecha dejan de valer (en ≤ 5 minutos,
+   * la caché de la conexión en UPK Web). El acceso web sigue: basta volver a iniciar sesión.
+   */
+  webSessionsRevokedAt?: Date | null
+  /** Navegadores de UPK Web cerrados uno por uno (id de su cookie de equipo; ver «Equipos web» en el panel). */
+  webRevokedBrowsers?: string[]
+  /**
    * Identificador público y aleatorio del negocio (12 caracteres) para todo lo que se ve desde afuera: prefijo de
    * las fotos en R2 y del catálogo. El clientId sirve para iniciar sesión en UPK Web y nunca debe ser público.
    * Lo crea la API web la primera vez (ensureMediaId) y no cambia.

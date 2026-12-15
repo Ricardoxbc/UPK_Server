@@ -8,6 +8,7 @@ import { compareVersions, isValidClientId } from '../lib/version.js'
 import { KindTag, Layout, formatDate } from './layout.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 import { requestCatalogPublishLater } from '../lib/catalogPublisher.js'
+import { withClientDb } from '../lib/pushNotifications.js'
 
 export const clientsPages = new Hono<PanelEnv>()
 
@@ -100,7 +101,8 @@ export function ClientRow(props: { cl: Client; stats: ClientStats; owners: Owner
       <td>{cl.telemetry === false
         ? <span class="muted">desactivado</span>
         : <a href={`/panel/clients/${encodeURIComponent(cl.clientId)}/machines`}>{machines?.total ?? 0} equipo(s)</a>}
-        {(machines?.servers ?? 0) > 1 && <div><span class="tag failed">{machines!.servers} en modo servidor</span></div>}</td>
+        {(machines?.servers ?? 0) > 1 && <div><span class="tag failed">{machines!.servers} en modo servidor</span></div>}
+        {cl.webAccess === true && <div><a href={webDevicesHref(cl.clientId)}>equipos web</a></div>}</td>
       <td>
         <form method="post" action={`/panel/clients/${encodeURIComponent(cl.clientId)}`} class="actions">
           <input type="hidden" name="back" value={props.back} />
@@ -278,6 +280,166 @@ clientsPages.post('/:clientId/machines/clear', async (c) => {
   const r = await clientMachines().deleteMany({ clientId })
   await audit(c.get('username'), 'client.machines.clear', `${clientId}: ${r.deletedCount}`)
   return redirectWith(c, `/panel/clients/${encodeURIComponent(clientId)}/machines`, 'ok', `Registro borrado (${r.deletedCount}).`)
+})
+
+/** Página de los navegadores que usan UPK Web con este cliente. */
+function webDevicesHref(clientId: string) {
+  return `/panel/clients/${encodeURIComponent(clientId)}/web`
+}
+
+/** Navegador que usó UPK Web (colección `webDevices` de la base del negocio; la escribe UPK Web, lib/webDevices.ts). */
+interface WebDevice {
+  _id: string
+  device?: string
+  userName?: string
+  idNumber?: string
+  firstSeenAt?: Date
+  lastSeenAt?: Date
+  lastLoginAt?: Date
+  logins?: number
+}
+
+const USAGE_DAYS = 30
+
+/** Minutos de uso (1 por minuto con UPK Web abierta y a la vista) por navegador y día (`webUsage`, 90 días). */
+interface WebUsage {
+  browserId: string
+  day: string
+  minutes: number
+}
+
+function dayText(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function minutesText(m: number) {
+  if (m < 60) return `${m} min`
+  return `${Math.floor(m / 60)} h ${m % 60} min`
+}
+
+/**
+ * Equipos web: cada navegador que inició sesión en UPK Web con este negocio, con su usuario y los minutos de uso
+ * (se leen en vivo de la base del negocio). Desde aquí se cierran las sesiones, todas o las de un navegador.
+ */
+clientsPages.get('/:clientId/web', async (c) => {
+  const clientId = c.req.param('clientId')
+  const cl = await clients().findOne({ clientId })
+  if (!cl) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  const base = webDevicesHref(clientId)
+  const mongoUri = cl.syncService?.env?.UPK_MONGODB_URI?.trim()
+  const mongoDb = cl.syncService?.env?.UPK_MONGODB_DB?.trim()
+  const since = new Date(Date.now() - USAGE_DAYS * 86_400_000)
+  let devices: WebDevice[] = []
+  let usage: WebUsage[] = []
+  let readError = ''
+  if (mongoUri && mongoDb) {
+    try {
+      await withClientDb(mongoUri, mongoDb, async (db) => {
+        ;[devices, usage] = await Promise.all([
+          db.collection<WebDevice>('webDevices').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray(),
+          db.collection<WebUsage>('webUsage').find({ day: { $gte: dayText(since) } },
+            { projection: { _id: 0, browserId: 1, day: 1, minutes: 1 } }).toArray(),
+        ])
+      })
+    } catch (e) {
+      readError = e instanceof Error ? e.message : String(e)
+    }
+  } else {
+    readError = 'El cliente no tiene configurada la base de MongoDB de la sincronización.'
+  }
+  const week = dayText(new Date(Date.now() - 6 * 86_400_000))
+  const perDevice = new Map<string, { week: number; month: number }>()
+  const perDay = new Map<string, number>()
+  for (const u of usage) {
+    const t = perDevice.get(u.browserId) ?? { week: 0, month: 0 }
+    t.month += u.minutes
+    if (u.day >= week) t.week += u.minutes
+    perDevice.set(u.browserId, t)
+    perDay.set(u.day, (perDay.get(u.day) ?? 0) + u.minutes)
+  }
+  const total = [...perDevice.values()].reduce((s, t) => s + t.month, 0)
+  const activeDevices = devices.filter((d) => d.lastSeenAt && d.lastSeenAt >= since).length
+  const revoked = new Set(cl.webRevokedBrowsers ?? [])
+  const days = [...perDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14)
+  return c.html(
+    <Layout title={`Equipos web · ${clientId}`} username={c.get('username')} active="/panel/clients" ok={query(c, 'ok')} error={query(c, 'error')}>
+      <p><a href="/panel/clients">← Clientes</a></p>
+      <h1>{clientId} <span class="muted">{cl.name}</span></h1>
+      <h2>Equipos web {cl.webAccess === true ? <span class="tag updated">acceso web</span> : <span class="tag inactive">sin acceso web</span>}</h2>
+      <p class="muted">Cada navegador que inició sesión en UPK Web con este negocio. Un minuto de uso = un minuto con UPK Web
+        abierta y a la vista. Se registra con «Registrar equipos» activado en Clientes.
+        {cl.telemetry === false && <b> El registro está desactivado para este cliente.</b>}</p>
+      {readError && <div class="msg err">No se pudo leer la base del negocio: {readError}</div>}
+      <p><b>{activeDevices}</b> navegador(es) en los últimos {USAGE_DAYS} días · <b>{minutesText(total)}</b> de uso</p>
+      <table>
+        <thead><tr><th>Navegador</th><th>Usuario</th><th>Primera vez</th><th>Última vez</th><th>Uso 7 días</th><th>Uso 30 días</th><th>Inicios</th><th></th></tr></thead>
+        <tbody>
+          {devices.length === 0 && <tr><td colspan={8} class="muted">Sin navegadores registrados.</td></tr>}
+          {devices.map((d) => {
+            const t = perDevice.get(d._id) ?? { week: 0, month: 0 }
+            const closed = revoked.has(d._id)
+            return (
+              <tr>
+                <td><b>{d.device || '¿?'}</b><div class="muted"><code>{d._id.slice(0, 10)}</code></div>
+                  {closed && <span class="tag failed">cerrado</span>}</td>
+                <td>{d.userName || '—'}<div class="muted">{d.idNumber ?? ''}</div></td>
+                <td>{formatDate(d.firstSeenAt ?? null)}</td>
+                <td>{formatDate(d.lastSeenAt ?? null)}</td>
+                <td class="num">{minutesText(t.week)}</td>
+                <td class="num">{minutesText(t.month)}</td>
+                <td class="num">{d.logins ?? 0}</td>
+                <td>
+                  <form method="post" action={`${base}/${closed ? 'allow' : 'revoke'}/${encodeURIComponent(d._id)}`}
+                    onsubmit={closed ? undefined : "return confirm('¿Cerrar la sesión de este navegador? No podrá volver a entrar mientras siga cerrado.')"}>
+                    <button class={closed ? '' : 'danger'}>{closed ? 'Permitir de nuevo' : 'Cerrar'}</button>
+                  </form>
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      {days.length > 0 && (
+        <>
+          <h2>Uso por día</h2>
+          <table>
+            <thead><tr><th>Día</th><th>Uso</th></tr></thead>
+            <tbody>{days.map(([day, m]) => <tr><td>{day}</td><td class="num">{minutesText(m)}</td></tr>)}</tbody>
+          </table>
+        </>
+      )}
+      <form method="post" action={`${base}/revoke-all`} class="actions box" style="margin-top:12px"
+        onsubmit="return confirm('¿Cerrar todas las sesiones web de este negocio? Tendrán que volver a iniciar sesión.')">
+        <span>Cierra todas las sesiones abiertas (en 5 minutos como máximo). El acceso web sigue: pueden volver a entrar.
+          {cl.webSessionsRevokedAt && <span class="muted"> Última vez: {formatDate(cl.webSessionsRevokedAt)}.</span>}</span>
+        <button class="danger">Cerrar todas las sesiones</button>
+      </form>
+      <p class="muted">Para que no vuelvan a entrar, desmarca «Acceso web» en Clientes: las sesiones abiertas se cortan en
+        5 minutos como máximo.</p>
+    </Layout>,
+  )
+})
+
+clientsPages.post('/:clientId/web/revoke-all', async (c) => {
+  const clientId = c.req.param('clientId')
+  const r = await clients().updateOne({ clientId }, { $set: { webSessionsRevokedAt: new Date() } })
+  if (r.matchedCount === 0) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), 'client.web.revokeAll', clientId)
+  return redirectWith(c, webDevicesHref(clientId), 'ok', 'Sesiones cerradas: se cortan en 5 minutos como máximo.')
+})
+
+clientsPages.post('/:clientId/web/:action{revoke|allow}/:browserId', async (c) => {
+  const clientId = c.req.param('clientId')
+  const browserId = c.req.param('browserId')
+  if (!/^[A-Za-z0-9_-]{16,40}$/.test(browserId)) return redirectWith(c, webDevicesHref(clientId), 'error', 'Navegador no válido')
+  const revoke = c.req.param('action') === 'revoke'
+  const r = await clients().updateOne({ clientId },
+    revoke ? { $addToSet: { webRevokedBrowsers: browserId } } : { $pull: { webRevokedBrowsers: browserId } })
+  if (r.matchedCount === 0) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), revoke ? 'client.web.revoke' : 'client.web.allow', `${clientId}: ${browserId}`)
+  return redirectWith(c, webDevicesHref(clientId), 'ok',
+    revoke ? 'Navegador cerrado: su sesión se corta en 5 minutos como máximo.' : 'El navegador puede volver a iniciar sesión.')
 })
 
 /**

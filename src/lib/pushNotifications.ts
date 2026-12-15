@@ -132,8 +132,8 @@ export async function runCycle(now = new Date()): Promise<void> {
   if (checked > 0) console.log(`[push] Revisión: ${checked} negocio(s), ${sent} notificación(es) enviada(s) (${Date.now() - started} ms)`)
 }
 
-/** Conexión corta a la base de un negocio (una a la vez, pool mínimo). */
-async function withClientDb<T>(mongoUri: string, mongoDb: string, fn: (db: Db) => Promise<T>): Promise<T> {
+/** Conexión corta a la base de un negocio (una a la vez, pool mínimo). También la usa el panel (Equipos web). */
+export async function withClientDb<T>(mongoUri: string, mongoDb: string, fn: (db: Db) => Promise<T>): Promise<T> {
   const mc = new MongoClient(mongoUri, {
     maxPoolSize: 2, serverSelectionTimeoutMS: 8000, connectTimeoutMS: 8000, socketTimeoutMS: 30_000, appName: 'upk-server-push',
   })

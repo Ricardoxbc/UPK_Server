@@ -87,6 +87,16 @@ barra de progreso y botones deshabilitados (`PANEL_SCRIPT`; sigue `xhr.responseU
 (`clients.telemetry=false`, casilla *Registrar equipos* en Clientes). Clientes muestra equipos de los últimos 30 días
 y marca en rojo más de uno en modo servidor; detalle en `/panel/clients/:id/machines`. Launchers viejos no lo envían.
 
+## Equipos web y cierre de sesiones de UPK Web
+`/api/web/clients/:clientId` envía además `telemetry` (= `clients.telemetry !== false`), `sessionsRevokedAt`
+(`clients.webSessionsRevokedAt`) y `revokedBrowsers` (`clients.webRevokedBrowsers`). UPK Web (`lib/webDevices.ts`) da a
+cada navegador la cookie `upk_web_browser` (id al azar; no es la del dispositivo de soporte) y guarda en la sesión
+`browserId` + `loginMs`. Con `telemetry`, escribe en la base del negocio `webDevices` (navegador, usuario, inicios) y
+`webUsage` (minutos por navegador y día, TTL 90 días; un minuto = una consulta de `/api/badges`). Página
+`/panel/clients/:id/web` (enlace «equipos web» en Clientes): lee esas colecciones en vivo con `withClientDb`, «Cerrar» /
+«Permitir de nuevo» un navegador y «Cerrar todas las sesiones». UPK Web lo aplica en ≤ 5 min (caché de la conexión) y
+borra la cookie de sesión; quitar «Acceso web» también corta en ≤ 5 min. Sin IP ni páginas visitadas.
+
 ## Identificación (launcher.properties perdido)
 `POST /api/v1/identify {clientId, version, machine, hasApp}` (en `routes/public.ts`): **no crea clientes**
 (a diferencia de `/update`). Acepta solo cliente existente + activo + versión = mayor publicada para él
