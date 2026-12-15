@@ -4,6 +4,7 @@ import { config } from '../lib/config.js'
 import { catalogStatus, setCatalogSlug } from '../lib/catalog.js'
 import { clients } from '../lib/db.js'
 import { sendTestPush } from '../lib/pushNotifications.js'
+import { checkSupportDevice, enrollSupportDevice } from '../lib/supportDevices.js'
 
 /**
  * API para UPK Web (servicio a servicio). UPK Web pregunta aquí, al iniciar sesión, a qué base de MongoDB
@@ -78,6 +79,42 @@ webRoutes.put('/clients/:clientId/catalog/slug', async (c) => {
   if (r.ok) return c.json({ ok: true, slug: r.slug })
   if (r.error === 'taken') return c.json({ error: 'slug_taken', message: 'Otro negocio ya usa esa dirección.' }, 409)
   return c.json({ error: 'invalid_slug', message: r.message }, 400)
+})
+
+/**
+ * Registro de un dispositivo de soporte con el enlace de un solo uso que creó el panel (página /dispositivo de UPK
+ * Web). Body: { token, userAgent }. Devuelve { deviceId, secret, name }: UPK Web los guarda en una cookie HttpOnly de
+ * ese navegador. 404 si el enlace no existe, ya se usó o venció.
+ */
+webRoutes.post('/support-devices/enroll', async (c) => {
+  const body = await c.req.json().catch(() => null) as { token?: unknown; userAgent?: unknown } | null
+  const token = typeof body?.token === 'string' ? body.token.trim() : ''
+  const userAgent = typeof body?.userAgent === 'string' ? body.userAgent : null
+  const r = await enrollSupportDevice(token, userAgent)
+  if (!r) return c.json({ error: 'not_found' }, 404)
+  return c.json(r)
+})
+
+/**
+ * ¿El navegador es un dispositivo de soporte activo? UPK Web lo pregunta al iniciar sesión el usuario de soporte
+ * (purpose login: si falla queda en el panel) y en sus consultas (session). Body: { clientId, idNumber, deviceId,
+ * secret, purpose, ip, userAgent }. 200 { ok, deviceId, name } o 403 { error: 'device_not_allowed', reason }.
+ */
+webRoutes.post('/support-devices/check', async (c) => {
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+  const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null)
+  const purpose = body?.purpose === 'login' || body?.purpose === 'status' ? body.purpose : 'session'
+  const r = await checkSupportDevice({
+    clientId: str(body?.clientId, 64) ?? '',
+    idNumber: str(body?.idNumber, 20) ?? '',
+    deviceId: str(body?.deviceId, 64),
+    secret: str(body?.secret, 128),
+    purpose,
+    ip: str(body?.ip, 64),
+    userAgent: str(body?.userAgent, 300),
+  })
+  if (r.ok) return c.json(r)
+  return c.json({ error: 'device_not_allowed', reason: r.reason }, 403)
 })
 
 /** Letras minúsculas y números sin los que se confunden (0/o, 1/l): 12 caracteres ≈ 60 bits. */

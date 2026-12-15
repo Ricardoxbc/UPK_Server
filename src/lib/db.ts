@@ -441,6 +441,47 @@ export interface AuditEntry {
   createdAt: Date
 }
 
+/**
+ * Dispositivo de soporte (lib/supportDevices.ts): navegador del dueño desde el que el usuario de soporte puede entrar a
+ * UPK Web. Se crea en el panel con un enlace de un solo uso; al abrirlo, UPK Web guarda en ese navegador una cookie con
+ * `deviceId` + secreto (aquí solo el hash del secreto).
+ */
+export interface SupportDevice {
+  _id?: ObjectId
+  deviceId: string
+  name: string
+  /** SHA-256 (hex) del secreto; null mientras el enlace no se ha usado. */
+  keyHash: string | null
+  /** SHA-256 (hex) del enlace de registro; null una vez usado. */
+  enrollTokenHash: string | null
+  enrollExpiresAt: Date | null
+  createdAt: Date
+  createdBy: string
+  enrolledAt: Date | null
+  enrolledUserAgent: string | null
+  lastUsedAt: Date | null
+  lastClientId: string | null
+  lastIp: string | null
+  revokedAt: Date | null
+  revokedBy: string | null
+}
+
+export const SUPPORT_REJECTION_REASONS = ['no_device', 'unknown_device', 'revoked'] as const
+export type SupportRejectionReason = (typeof SUPPORT_REJECTION_REASONS)[number]
+
+/** Inicio de sesión del usuario de soporte rechazado por venir de un dispositivo no registrado. */
+export interface SupportRejection {
+  _id?: ObjectId
+  clientId: string
+  idNumber: string
+  reason: SupportRejectionReason
+  /** Nombre del dispositivo si la cookie era de uno quitado. */
+  deviceName: string | null
+  ip: string | null
+  userAgent: string | null
+  createdAt: Date
+}
+
 let mongo: MongoClient | null = null
 let db: Db | null = null
 
@@ -478,6 +519,10 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('launcherLinks').createIndex({ tokenHash: 1 }, { unique: true })
   // Los enlaces caducados se borran solos 30 días después (quedan en la auditoría)
   await d.collection('launcherLinks').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 })
+  await d.collection('supportDevices').createIndex({ deviceId: 1 }, { unique: true })
+  await d.collection('supportDevices').createIndex({ enrollTokenHash: 1 }, { partialFilterExpression: { enrollTokenHash: { $type: 'string' } } })
+  await d.collection('supportRejections').createIndex({ createdAt: -1 })
+  await d.collection('supportRejections').createIndex({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 3600 })
 }
 
 function collection<T extends object>(name: string): Collection<T> {
@@ -501,6 +546,8 @@ export const launcherLinks = () => collection<LauncherLink>('launcherLinks')
 export const settings = () => collection<LauncherSettings>('settings')
 export const runnerSettings = () => collection<WebCommandsRunnerSettings>('settings')
 export const pushStates = () => collection<PushState>('pushStates')
+export const supportDevices = () => collection<SupportDevice>('supportDevices')
+export const supportRejections = () => collection<SupportRejection>('supportRejections')
 
 export async function audit(username: string, action: string, detail = ''): Promise<void> {
   await auditLog().insertOne({ username, action, detail, createdAt: new Date() })

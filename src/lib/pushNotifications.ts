@@ -3,6 +3,7 @@ import { MongoClient, type Db, type Document } from 'mongodb'
 import { config } from './config.js'
 import { clients, pushStates, type Client, type PushState, type PushStateEntry } from './db.js'
 import { syncSettings, webCommandsFor } from './components.js'
+import { filterSupportSubscriptions } from './supportDevices.js'
 import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, type VapidKeys } from './webPush.js'
 
 /*
@@ -40,6 +41,9 @@ const DAY_MS = 86_400_000
 
 interface SubscriptionDoc extends PushSubscriptionKeys {
   isAdmin?: boolean
+  userId?: number
+  /** Dispositivo de soporte de la sesión que la creó (solo el usuario de soporte; ver supportDevices.ts). */
+  supportDeviceId?: string | null
   kinds?: Partial<Record<PushKind, boolean>>
 }
 
@@ -146,8 +150,8 @@ async function checkClient(client: Client, mongoUri: string, mongoDb: string, no
   const clientId = client.clientId
   try {
     return await withClientDb(mongoUri, mongoDb, async (db) => {
-      const subs = await db.collection<SubscriptionDoc>('pushSubscriptions')
-        .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1 } }).toArray()
+      const subs = await filterSupportSubscriptions(db, await db.collection<SubscriptionDoc>('pushSubscriptions')
+        .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1, userId: 1, supportDeviceId: 1 } }).toArray())
       if (subs.length === 0) {
         await saveStatus(clientId, now, { subscriptions: 0, error: null })
         return 0
@@ -392,8 +396,8 @@ export async function sendCatalogOrderPush(client: Client, db: Db, o: {
   number: number; totalUsd: number; buyer: string; items: number; note: string
 }): Promise<void> {
   if (!vapid) return
-  const subs = await db.collection<SubscriptionDoc>('pushSubscriptions')
-    .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1 } }).toArray()
+  const subs = await filterSupportSubscriptions(db, await db.collection<SubscriptionDoc>('pushSubscriptions')
+    .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1, userId: 1, supportDeviceId: 1 } }).toArray())
   if (!subs.length) return
   const body = joinParts(o.buyer, plural(o.items, '1 producto', 'productos'), o.note ? `«${o.note.slice(0, 80)}»` : null)
   await deliver(db, subs, [{

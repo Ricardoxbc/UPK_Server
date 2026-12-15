@@ -49,6 +49,12 @@ export const config = {
    */
   catalogOrdersToken: process.env.CATALOG_ORDERS_TOKEN?.trim() || null,
   /**
+   * Cédulas de los usuarios de soporte (el admin de desarrollo que traen las versiones viejas de la app): en UPK Web
+   * solo entran desde los dispositivos de soporte registrados en el panel (lib/supportDevices.ts). Separadas por coma;
+   * debe coincidir con SUPPORT_ID_NUMBERS de UPK Web.
+   */
+  supportIdNumbers: (process.env.SUPPORT_ID_NUMBERS ?? '12345678').split(',').map((s) => s.trim()).filter(Boolean),
+  /**
    * Host:puerto público del MongoDB de los clientes, con el que el certificado TLS coincide
    * (ej. mongo.xxxx.easypanel.host:3030). El asistente del panel arma las URIs con él y tls=true.
    */

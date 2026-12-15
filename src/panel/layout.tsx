@@ -94,7 +94,7 @@ const MENU: { group: string; items: [string, string][] }[] = [
   { group: 'Distribución', items: [['/panel/versions', 'Versiones'], ['/panel/global', 'Historial global'], ['/panel/launcher', 'Launcher']] },
   { group: 'Clientes', items: [['/panel/clients', 'Clientes'], ['/panel/components', 'Sincronización']] },
   { group: 'Registro', items: [['/panel/reports', 'Reportes'], ['/panel/audit', 'Auditoría']] },
-  { group: 'Ajustes', items: [['/panel/tokens', 'Tokens'], ['/panel/account', 'Cuenta']] },
+  { group: 'Ajustes', items: [['/panel/tokens', 'Tokens'], ['/panel/support-devices', 'Dispositivos de soporte'], ['/panel/account', 'Cuenta']] },
 ]
 
 export function Layout(props: {

@@ -125,6 +125,16 @@ sesión para conectarse con el usuario de Mongo de ese cliente.
 activo + `webAccess` + sincronización activada + URI y base): el Launcher del equipo servidor lo copia a las preferencias de
 la app (`_web_comandos_`, `_mongo_uri_`, `_mongo_db_`) para encender o apagar su procesador de órdenes.
 
+## Dispositivos de soporte (`src/lib/supportDevices.ts` + `src/panel/supportDevicesPages.tsx`)
+El admin de desarrollo de las versiones viejas de la app (cédula en `SUPPORT_ID_NUMBERS`, por defecto 12345678; la misma
+variable en UPK Web) solo entra a UPK Web desde los navegadores del dueño registrados en *Ajustes › Dispositivos de
+soporte*. Alta: enlace de un solo uso (15 min) `WEB_APP_URL/dispositivo#t=<token>` (token tras `#`: no llega a los
+registros); UPK Web pide `POST /api/web/support-devices/enroll` y guarda `deviceId.secreto` en la cookie HttpOnly
+`upk_web_device` (aquí solo el hash). `POST /api/web/support-devices/check` (login/session/status) responde 200 o 403;
+los rechazos de inicio de sesión van a `supportRejections` (180 días, visibles en la misma página). Quitar el
+dispositivo cierra sus sesiones (UPK Web revisa en cada consulta, caché 1 min); *Nuevo enlace* invalida el registro
+anterior. Push: `filterSupportSubscriptions` borra las suscripciones del usuario de soporte sin `supportDeviceId` activo.
+
 ## Catálogo web (`src/lib/catalog.ts`)
 UPK Server guarda solo lo que no decide el negocio, en `clients.catalog`: `allowed` (casilla *Catálogo web* en Clientes),
 `slug` (dirección pública `/c/<slug>`, índice único parcial; `slugProblem`: 3–40 `[a-z0-9-]`, palabras reservadas y nunca
