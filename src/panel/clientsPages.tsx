@@ -9,6 +9,7 @@ import { KindTag, Layout, formatDate } from './layout.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 import { requestCatalogPublishLater } from '../lib/catalogPublisher.js'
 import { withClientDb } from '../lib/pushNotifications.js'
+import { MAX_WEB_SESSION_LIMIT, parseSessionLimit, webSessionLimits } from '../lib/webSessions.js'
 
 export const clientsPages = new Hono<PanelEnv>()
 
@@ -301,6 +302,25 @@ interface WebDevice {
 
 const USAGE_DAYS = 30
 
+/** Usuario del negocio (copia `users` de UPK Sync). */
+interface BusinessUser {
+  id_local: number
+  firstName?: string
+  lastName?: string
+  idNumber?: string
+  role?: string
+  enabled?: boolean
+}
+
+/** Sesión abierta de UPK Web (`webSessions`; la escribe UPK Web, lib/sessionLimit.ts). */
+interface WebSessionDoc {
+  _id: string
+  userId: number
+  browserId: string | null
+  loginMs: number
+  lastSeenAt?: Date
+}
+
 /** Minutos de uso (1 por minuto con UPK Web abierta y a la vista) por navegador y día (`webUsage`, 90 días). */
 interface WebUsage {
   browserId: string
@@ -332,10 +352,24 @@ clientsPages.get('/:clientId/web', async (c) => {
   const since = new Date(Date.now() - USAGE_DAYS * 86_400_000)
   let devices: WebDevice[] = []
   let usage: WebUsage[] = []
+  let users: BusinessUser[] = []
+  let openSessions: WebSessionDoc[] = []
   let readError = ''
   if (mongoUri && mongoDb) {
     try {
       await withClientDb(mongoUri, mongoDb, async (db) => {
+        // Sesiones que cuentan para el límite: vigentes y no cerradas desde aquí (mismo criterio que UPK Web)
+        const revokedAt = cl.webSessionsRevokedAt?.getTime()
+        ;[users, openSessions] = await Promise.all([
+          db.collection<BusinessUser>('users').find({},
+            { projection: { _id: 0, id_local: 1, firstName: 1, lastName: 1, idNumber: 1, role: 1, enabled: 1 } })
+            .sort({ enabled: -1, firstName: 1 }).limit(300).toArray(),
+          db.collection<WebSessionDoc>('webSessions').find({
+            expireAt: { $gt: new Date() },
+            ...(revokedAt ? { loginMs: { $gte: revokedAt } } : {}),
+            ...(cl.webRevokedBrowsers?.length ? { browserId: { $nin: cl.webRevokedBrowsers } } : {}),
+          }).toArray(),
+        ])
         ;[devices, usage] = await Promise.all([
           db.collection<WebDevice>('webDevices').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray(),
           db.collection<WebUsage>('webUsage').find({ day: { $gte: dayText(since) } },
@@ -400,6 +434,7 @@ clientsPages.get('/:clientId/web', async (c) => {
           })}
         </tbody>
       </table>
+      <SessionLimitsSection base={base} cl={cl} users={users} sessions={openSessions} />
       {days.length > 0 && (
         <>
           <h2>Uso por día</h2>
@@ -419,6 +454,95 @@ clientsPages.get('/:clientId/web', async (c) => {
         5 minutos como máximo.</p>
     </Layout>,
   )
+})
+
+/**
+ * Límite de sesiones de UPK Web abiertas a la vez por usuario: uno general (por defecto 3) y, si hace falta, uno
+ * propio por usuario. UPK Web lo aplica en ≤ 5 min (caché de la conexión); al bajarlo cierra las sesiones más nuevas.
+ */
+function SessionLimitsSection({ base, cl, users, sessions }: {
+  base: string
+  cl: Client
+  users: BusinessUser[]
+  sessions: WebSessionDoc[]
+}) {
+  const limits = webSessionLimits(cl)
+  const perUser = new Map<number, number>()
+  for (const s of sessions) perUser.set(s.userId, (perUser.get(s.userId) ?? 0) + 1)
+  const known = new Set(users.map((u) => u.id_local))
+  // Usuarios con sesiones o límite que ya no están en la copia (borrados)
+  const orphan = [...new Set([...perUser.keys(), ...Object.keys(limits.users).map(Number)])].filter((id) => !known.has(id))
+  return (
+    <>
+      <h2>Sesiones abiertas por usuario</h2>
+      <p class="muted">Cuántos dispositivos puede tener cada usuario con UPK Web abierta a la vez. Al iniciar sesión en
+        uno más, ve un aviso genérico de límite. Si se baja el límite, se cierran las sesiones más nuevas (en 5 minutos
+        como máximo). Vacío = el límite general; 0 = ese usuario no puede entrar a la web.</p>
+      <form method="post" action={`${base}/limits`}>
+        <p class="actions">
+          <label>Límite general <input type="number" name="default" min="1" max={String(MAX_WEB_SESSION_LIMIT)} required
+            value={String(limits.default)} style="width:80px" /></label>
+          <span class="muted">dispositivos por usuario</span>
+        </p>
+        <table>
+          <thead><tr><th>Usuario</th><th>Sesiones abiertas</th><th>Límite propio</th></tr></thead>
+          <tbody>
+            {users.length === 0 && orphan.length === 0 && <tr><td colspan={3} class="muted">Sin usuarios en la copia (¿UPK Sync copió los usuarios?).</td></tr>}
+            {users.map((u) => {
+              const open = perUser.get(u.id_local) ?? 0
+              const own = limits.users[String(u.id_local)]
+              const limit = own ?? limits.default
+              return (
+                <tr>
+                  <td><b>{`${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || `#${u.id_local}`}</b>
+                    <div class="muted">{u.idNumber ?? ''}{u.role === 'administrador' ? ' · administrador' : ''}</div>
+                    {u.enabled === false && <span class="tag inactive">deshabilitado</span>}</td>
+                  <td class="num">{open > limit ? <span class="tag failed">{open} de {limit}</span> : `${open} de ${limit}`}</td>
+                  <td><input type="number" name={`limit_${u.id_local}`} min="0" max={String(MAX_WEB_SESSION_LIMIT)}
+                    value={own === undefined ? '' : String(own)} placeholder={String(limits.default)} style="width:80px" /></td>
+                </tr>
+              )
+            })}
+            {orphan.map((id) => (
+              <tr>
+                <td><b>#{id}</b><div class="muted">ya no está en la copia</div></td>
+                <td class="num">{perUser.get(id) ?? 0}</td>
+                <td><input type="number" name={`limit_${id}`} min="0" max={String(MAX_WEB_SESSION_LIMIT)}
+                  value={limits.users[String(id)] === undefined ? '' : String(limits.users[String(id)])}
+                  placeholder={String(limits.default)} style="width:80px" /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <button>Guardar límites</button>
+      </form>
+    </>
+  )
+}
+
+clientsPages.post('/:clientId/web/limits', async (c) => {
+  const clientId = c.req.param('clientId')
+  const form = await c.req.parseBody()
+  const def = parseSessionLimit(form.default)
+  if (def === null || def < 1) {
+    return redirectWith(c, webDevicesHref(clientId), 'error', `El límite general debe ser de 1 a ${MAX_WEB_SESSION_LIMIT}.`)
+  }
+  const perUser: { userId: number; limit: number }[] = []
+  for (const [k, v] of Object.entries(form)) {
+    const m = /^limit_(\d{1,9})$/.exec(k)
+    if (!m || String(v ?? '').trim() === '') continue
+    const limit = parseSessionLimit(v)
+    if (limit === null) {
+      return redirectWith(c, webDevicesHref(clientId), 'error', `Cada límite debe ser de 0 a ${MAX_WEB_SESSION_LIMIT}.`)
+    }
+    perUser.push({ userId: Number(m[1]), limit })
+  }
+  perUser.sort((a, b) => a.userId - b.userId)
+  const r = await clients().updateOne({ clientId }, { $set: { webSessionLimit: def, webUserSessionLimits: perUser } })
+  if (r.matchedCount === 0) return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  await audit(c.get('username'), 'client.web.sessionLimits', `${clientId}: general ${def}` +
+    (perUser.length ? `; ${perUser.map((u) => `${u.userId}=${u.limit}`).join(', ')}` : ''))
+  return redirectWith(c, webDevicesHref(clientId), 'ok', 'Límites guardados: se aplican en 5 minutos como máximo.')
 })
 
 clientsPages.post('/:clientId/web/revoke-all', async (c) => {
