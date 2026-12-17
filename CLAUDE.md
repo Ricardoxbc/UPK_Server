@@ -96,11 +96,11 @@ cada navegador la cookie `upk_web_browser` (id al azar; no es la del dispositivo
 `/panel/clients/:id/web` (enlace «equipos web» en Clientes): lee esas colecciones en vivo con `withClientDb`, «Cerrar» /
 «Permitir de nuevo» un navegador y «Cerrar todas las sesiones». UPK Web lo aplica en ≤ 5 min (caché de la conexión) y
 borra la cookie de sesión; quitar «Acceso web» también corta en ≤ 5 min. Sin IP ni páginas visitadas.
-Límite de sesiones abiertas por usuario (`lib/webSessions.ts`): `clients.webSessionLimit` (general, 3 por defecto) y
-`webUserSessionLimits` [{userId = empleado.id, limit}] (0 = sin acceso web), editables en esa misma página (lee
-`users` y `webSessions` de la base del negocio). Van en `/api/web/clients/:clientId` como `sessionLimit {default, users}`;
-UPK Web (`lib/sessionLimit.ts`) anota cada sesión en `webSessions`, rechaza la que sobra al iniciar sesión y, si se baja
-el límite, cierra las más nuevas.
+Límite de dispositivos con sesión abierta a la vez **por negocio**, sin importar el usuario (`lib/webSessions.ts`):
+`clients.webSessionLimit` (3 por defecto), editable en esa misma página junto a la lista de sesiones abiertas (lee
+`webSessions`, `webDevices` y `users` de la base del negocio). Va en `/api/web/clients/:clientId` como `sessionLimit`
+(número); UPK Web (`lib/sessionLimit.ts`) anota cada sesión en `webSessions`, rechaza la que sobra al iniciar sesión y,
+si se baja el límite, cierra las más nuevas.
 
 ## Identificación (launcher.properties perdido)
 `POST /api/v1/identify {clientId, version, machine, hasApp}` (en `routes/public.ts`): **no crea clientes**

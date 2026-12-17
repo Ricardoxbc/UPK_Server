@@ -5,7 +5,7 @@ import { catalogStatus, setCatalogSlug } from '../lib/catalog.js'
 import { clients } from '../lib/db.js'
 import { sendTestPush } from '../lib/pushNotifications.js'
 import { checkSupportDevice, enrollSupportDevice } from '../lib/supportDevices.js'
-import { webSessionLimits } from '../lib/webSessions.js'
+import { webSessionLimit } from '../lib/webSessions.js'
 
 /**
  * API para UPK Web (servicio a servicio). UPK Web pregunta aquí, al iniciar sesión, a qué base de MongoDB
@@ -39,7 +39,7 @@ webRoutes.get('/clients/:clientId', async (c) => {
   const client = await clients().findOne({ clientId }, {
     projection: {
       clientId: 1, name: 1, active: 1, webAccess: 1, mediaId: 1, 'syncService.env': 1, telemetry: 1,
-      webSessionsRevokedAt: 1, webRevokedBrowsers: 1, webSessionLimit: 1, webUserSessionLimits: 1,
+      webSessionsRevokedAt: 1, webRevokedBrowsers: 1, webSessionLimit: 1,
     },
   })
   if (!client || !client.active || client.webAccess !== true) return c.json({ error: 'not_found' }, 404)
@@ -54,8 +54,8 @@ webRoutes.get('/clients/:clientId', async (c) => {
     telemetry: client.telemetry !== false,
     sessionsRevokedAt: client.webSessionsRevokedAt ? client.webSessionsRevokedAt.toISOString() : null,
     revokedBrowsers: client.webRevokedBrowsers ?? [],
-    // Límite de sesiones abiertas por usuario (panel › Equipos web): users = { "<empleado.id>": límite }
-    sessionLimit: webSessionLimits(client),
+    // Dispositivos con sesión abierta a la vez en el negocio, sin importar el usuario (panel › Equipos web)
+    sessionLimit: webSessionLimit(client),
   })
 })
 

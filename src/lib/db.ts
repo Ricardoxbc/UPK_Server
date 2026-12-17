@@ -55,11 +55,10 @@ export interface Client {
   /** Navegadores de UPK Web cerrados uno por uno (id de su cookie de equipo; ver «Equipos web» en el panel). */
   webRevokedBrowsers?: string[]
   /**
-   * Límite de sesiones de UPK Web abiertas a la vez por usuario (dispositivos). undefined/null = DEFAULT_WEB_SESSION_LIMIT.
-   * `webUserSessionLimits` lo cambia para un usuario (userId = empleado.id); 0 = ese usuario no puede entrar a la web.
+   * Dispositivos con UPK Web abierta a la vez en este negocio, sin importar el usuario (lib/webSessions.ts).
+   * undefined/null = DEFAULT_WEB_SESSION_LIMIT.
    */
   webSessionLimit?: number | null
-  webUserSessionLimits?: { userId: number; limit: number }[]
   /**
    * Identificador público y aleatorio del negocio (12 caracteres) para todo lo que se ve desde afuera: prefijo de
    * las fotos en R2 y del catálogo. El clientId sirve para iniciar sesión en UPK Web y nunca debe ser público.
