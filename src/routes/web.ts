@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { config } from '../lib/config.js'
-import { aiClientStatus, completeAi, parseFeature, reserveAi } from '../lib/ai.js'
+import { aiClientPlan, aiClientStatus, completeAi, parseFeature, reserveAi } from '../lib/ai.js'
 import { catalogStatus, setCatalogSlug } from '../lib/catalog.js'
 import { clients } from '../lib/db.js'
 import { sendTestPush } from '../lib/pushNotifications.js'
@@ -145,6 +145,15 @@ webRoutes.get('/clients/:clientId/ai', async (c) => {
   const client = await clients().findOne({ clientId }, { projection: { clientId: 1, active: 1, webAccess: 1, ai: 1 } })
   if (!client || !client.active || client.webAccess !== true) return c.json({ error: 'not_found' }, 404)
   return c.json(await aiClientStatus(client))
+})
+
+/** Detalle del plan para «Plan y créditos IA» de UPK Web (mismas condiciones; sin costos, modelos ni errores). */
+webRoutes.get('/clients/:clientId/ai/plan', async (c) => {
+  const clientId = c.req.param('clientId').trim()
+  if (!CLIENT_ID.test(clientId)) return c.json({ error: 'not_found' }, 404)
+  const client = await clients().findOne({ clientId }, { projection: { clientId: 1, active: 1, webAccess: 1, ai: 1 } })
+  if (!client || !client.active || client.webAccess !== true) return c.json({ error: 'not_found' }, 404)
+  return c.json(await aiClientPlan(client))
 })
 
 /**

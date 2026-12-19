@@ -142,7 +142,7 @@ export interface AiMonthly {
   failed: number
   /** Créditos por día del mes ("01"…"31") para el tope diario. */
   days: Record<string, number>
-  byFeature: Partial<Record<AiFeature, { calls: number; credits: number; costUsd: number }>>
+  byFeature: Partial<Record<AiFeature, { calls: number; credits: number; costUsd: number; failed?: number }>>
   updatedAt: Date
 }
 
@@ -395,6 +395,7 @@ export async function completeAi(input: CompleteInput): Promise<boolean> {
   if (!input.ok) {
     Object.assign(inc, {
       credits: -before.credits, failed: 1, [`days.${before.day}`]: -before.credits, [`byFeature.${f}.credits`]: -before.credits,
+      [`byFeature.${f}.failed`]: 1,
     })
   }
   await aiMonthly().updateOne({ _id: `${before.clientId}|${before.month}` }, { $inc: inc, $set: { updatedAt: new Date() } })
@@ -447,4 +448,73 @@ export async function aiClientStatus(client: Pick<Client, 'clientId' | 'active' 
 
 export function parseFeature(v: unknown): AiFeature | null {
   return typeof v === 'string' && (AI_FEATURES as readonly string[]).includes(v) ? (v as AiFeature) : null
+}
+
+// ---------------------------------------------------------------- «Plan y créditos IA» de UPK Web
+
+/** Mes siguiente en formato AAAA-MM (los créditos del plan se renuevan el día 1). */
+export function nextMonth(month: string): string {
+  const [y, m] = month.split('-').map(Number)
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
+}
+
+/**
+ * Detalle del plan para el negocio (solo lo que le sirve y no expone el control): sin modelos, proveedores, costos
+ * reales, tope global ni mensajes de error del proveedor. Los usos recientes van resumidos.
+ */
+export interface AiClientPlan {
+  status: AiClientStatus
+  /** La IA existe para el negocio (tiene configuración) aunque esté pausada. */
+  configured: boolean
+  timeZone: string
+  /** Fecha (AAAA-MM-DD) en que se renuevan los créditos del plan. */
+  renewsOn: string
+  dailyMaxCredits: number | null
+  todayCredits: number
+  /** Precio de cada crédito extra (USD); null si no hay excedente o no tiene precio. */
+  creditPriceUsd: number | null
+  byFeature: { id: AiFeature; label: string; uses: number; credits: number }[]
+  history: { month: string; credits: number; overageCredits: number; uses: number }[]
+  recent: { at: string; feature: AiFeature; label: string; credits: number; result: 'ok' | 'refunded' | 'pending'; overage: boolean; userName: string | null }[]
+}
+
+export async function aiClientPlan(client: Pick<Client, 'clientId' | 'active' | 'webAccess' | 'ai'>): Promise<AiClientPlan> {
+  const settings = await getAiSettings()
+  const status = await aiClientStatus(client, settings)
+  const ai = client.ai
+  const { month, day } = parts(new Date())
+  const months = [month]
+  while (months.length < 6) months.push(previousMonth(months[months.length - 1]))
+  const [monthly, usage] = ai
+    ? await Promise.all([
+      aiMonthly().find({ _id: { $in: months.map((m) => `${client.clientId}|${m}`) } }).toArray(),
+      aiUsage().find({ clientId: client.clientId }, {
+        projection: { feature: 1, credits: 1, overageCredits: 1, status: 1, userName: 1, createdAt: 1 },
+      }).sort({ createdAt: -1 }).limit(15).toArray(),
+    ])
+    : [[], []]
+  const current = monthly.find((m) => m.month === month)
+  const byFeature = AI_FEATURES
+    .map((f) => ({ id: f, label: FEATURE_INFO[f].label, uses: (current?.byFeature?.[f]?.calls ?? 0) - (current?.byFeature?.[f]?.failed ?? 0), credits: current?.byFeature?.[f]?.credits ?? 0 }))
+    .filter((f) => f.uses > 0)
+  const price = settings?.creditPriceUsd
+  return {
+    status,
+    configured: !!ai,
+    timeZone: config.push.timeZone,
+    renewsOn: `${nextMonth(month)}-01`,
+    dailyMaxCredits: ai?.dailyMaxCredits ?? null,
+    todayCredits: current?.days?.[day] ?? 0,
+    creditPriceUsd: ai?.overageAllowed && price && price > 0 ? price : null,
+    byFeature,
+    history: months.slice(1).map((m) => {
+      const r = monthly.find((x) => x.month === m)
+      return { month: m, credits: r?.credits ?? 0, overageCredits: r?.overageCredits ?? 0, uses: (r?.calls ?? 0) - (r?.failed ?? 0) }
+    }),
+    recent: usage.map((u) => ({
+      at: u.createdAt.toISOString(), feature: u.feature, label: FEATURE_INFO[u.feature]?.label ?? u.feature, credits: u.credits,
+      result: u.status === 'failed' ? 'refunded' : u.status === 'reserved' ? 'pending' : 'ok',
+      overage: u.overageCredits > 0, userName: u.userName,
+    })),
+  }
 }

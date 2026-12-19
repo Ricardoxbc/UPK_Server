@@ -234,3 +234,6 @@ real reemplaza al estimado. Reservas sin confirmar → `expired` a los 15 min (s
 recalcula como `credits − monthlyCredits` (no se suma por uso). `aiUsage` guarda cada uso 400 días; `*|AAAA-MM` es el
 total global para el tope de gasto. Probado con Mongo temporal: 7 reservas simultáneas con 3+2 créditos → 5
 aceptadas; devolución, tope diario, tope global y límite por minuto.
+`GET /api/web/clients/:id/ai/plan` (`aiClientPlan`) alimenta *Más › Plan y créditos* de UPK Web (solo admins):
+créditos, renovación, tope diario, precio del crédito extra, uso por función (`byFeature.*.failed` resta los fallidos),
+5 meses anteriores y 15 usos recientes resumidos; nunca modelos, proveedores, costos reales ni errores.
