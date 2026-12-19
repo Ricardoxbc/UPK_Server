@@ -107,7 +107,10 @@ aiPages.get('/', async (c) => {
   const overage = await overageByMonth([month, ...history.map((h) => h.month)])
   const global = byClient.get('*')
   const globalOverage = overage.get(month) ?? 0
-  const features = settings?.features ?? SUGGESTED_FEATURES
+  // Una función agregada después de guardar los ajustes aparece con lo sugerido, apagada
+  const features = settings
+    ? Object.fromEntries(AI_FEATURES.map((f) => [f, settings.features[f] ?? { ...SUGGESTED_FEATURES[f], enabled: false }])) as Record<AiFeature, AiFeatureSettings>
+    : SUGGESTED_FEATURES
   const creditPrice = settings?.creditPriceUsd ?? 0
   const used = list.filter((cl) => byClient.has(cl.clientId) || cl.ai)
 
@@ -232,7 +235,7 @@ function FeatureFields(props: { feature: AiFeature; value: AiFeatureSettings }) 
           <div style="margin-top:8px"><span class="muted">Entrada del modelo (JSON con {'{{image}}'} y {'{{prompt}}'}):</span>
             <input name={`${f}.input`} value={v.input} style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12.5px" /></div>
         )}
-        {(f === 'enhancePhoto' || v.prompt) && (
+        {(f === 'enhancePhoto' || f === 'readInvoice' || v.prompt) && (
           <div style="margin-top:8px"><span class="muted">Instrucción:</span><textarea name={`${f}.prompt`} rows={2}>{v.prompt}</textarea></div>
         )}
       </div>

@@ -16,7 +16,7 @@ import { clients, getDb, type Client } from './db.js'
  * defecto que la enciendan sola.
  */
 
-export const AI_FEATURES = ['removeBackground', 'enhancePhoto', 'productFields', 'whatsappPost'] as const
+export const AI_FEATURES = ['removeBackground', 'enhancePhoto', 'productFields', 'whatsappPost', 'readInvoice'] as const
 export type AiFeature = (typeof AI_FEATURES)[number]
 export type AiProvider = 'replicate' | 'openrouter'
 
@@ -37,6 +37,10 @@ export const FEATURE_INFO: Record<AiFeature, { label: string; provider: AiProvid
     label: 'Publicaciones para WhatsApp', provider: 'openrouter',
     description: 'Texto de la oferta a partir de productos del catálogo (la imagen se arma en el navegador).',
   },
+  readInvoice: {
+    label: 'Leer factura de proveedor', provider: 'openrouter',
+    description: 'Fotos de la factura (hasta 3 páginas) → líneas para Ingresos; modelo con visión. La instrucción se agrega a la de UPK Web.',
+  },
 }
 
 /** Valores sugeridos para el formulario global (no se guardan solos). Revisar precios en la página de cada modelo. */
@@ -55,6 +59,9 @@ export const SUGGESTED_FEATURES: Record<AiFeature, AiFeatureSettings> = {
   },
   whatsappPost: {
     enabled: false, model: 'google/gemini-2.5-flash', credits: 1, estimatedCostUsd: 0.002, input: '', prompt: '',
+  },
+  readInvoice: {
+    enabled: false, model: 'google/gemini-2.5-flash', credits: 3, estimatedCostUsd: 0.01, input: '', prompt: '',
   },
 }
 
