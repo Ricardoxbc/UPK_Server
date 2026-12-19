@@ -1,5 +1,6 @@
 import { MongoClient, type Collection, type Db, type ObjectId } from 'mongodb'
 import { config } from './config.js'
+import type { ClientAiSettings } from './ai.js'
 
 export type VersionState = 'draft' | 'published' | 'retired'
 
@@ -84,6 +85,8 @@ export interface Client {
   webCommandsStatus?: ComponentStatus | null
   /** Último ciclo de notificaciones push de este negocio (lib/pushNotifications.ts). */
   pushStatus?: PushStatus
+  /** Funciones de IA de UPK Web (lib/ai.ts). undefined = sin IA (no hay valores por defecto). */
+  ai?: ClientAiSettings
 }
 
 export interface CatalogAccess {
@@ -535,6 +538,17 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('supportDevices').createIndex({ enrollTokenHash: 1 }, { partialFilterExpression: { enrollTokenHash: { $type: 'string' } } })
   await d.collection('supportRejections').createIndex({ createdAt: -1 })
   await d.collection('supportRejections').createIndex({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 3600 })
+  // IA (lib/ai.ts): cada uso 400 días; totales por mes sin vencimiento (son pocos)
+  await d.collection('aiUsage').createIndex({ clientId: 1, createdAt: -1 })
+  await d.collection('aiUsage').createIndex({ status: 1, createdAt: 1 })
+  await d.collection('aiUsage').createIndex({ createdAt: 1 }, { expireAfterSeconds: 400 * 24 * 3600 })
+  await d.collection('aiMonthly').createIndex({ month: 1 })
+}
+
+/** Base conectada (para módulos con colecciones propias, p. ej. lib/ai.ts). */
+export function getDb(): Db {
+  if (!db) throw new Error('Base de datos no conectada')
+  return db
 }
 
 function collection<T extends object>(name: string): Collection<T> {

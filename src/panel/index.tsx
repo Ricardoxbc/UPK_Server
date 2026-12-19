@@ -11,6 +11,7 @@ import { miscPages } from './miscPages.js'
 import { componentsPages } from './componentsPages.js'
 import { launcherPages } from './launcherPages.js'
 import { supportDevicesPages } from './supportDevicesPages.js'
+import { aiPages } from './aiPages.js'
 
 export const panel = new Hono<PanelEnv>()
 
@@ -78,4 +79,5 @@ panel.route('/owners', ownersPages)
 panel.route('/components', componentsPages)
 panel.route('/launcher', launcherPages)
 panel.route('/support-devices', supportDevicesPages)
+panel.route('/ai', aiPages)
 panel.route('/', miscPages)

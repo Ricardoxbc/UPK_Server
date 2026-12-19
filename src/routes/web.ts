@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { config } from '../lib/config.js'
+import { aiClientStatus, completeAi, parseFeature, reserveAi } from '../lib/ai.js'
 import { catalogStatus, setCatalogSlug } from '../lib/catalog.js'
 import { clients } from '../lib/db.js'
 import { sendTestPush } from '../lib/pushNotifications.js'
@@ -130,6 +131,50 @@ webRoutes.post('/support-devices/check', async (c) => {
   })
   if (r.ok) return c.json(r)
   return c.json({ error: 'device_not_allowed', reason: r.reason }, 403)
+})
+
+// ---------------------------------------------------------------- IA (lib/ai.ts)
+// UPK Web llama a Replicate/OpenRouter con sus claves; aquí solo se decide si puede y se lleva la cuenta.
+
+const CLIENT_ID = /^[A-Za-z0-9_.-]{1,64}$/
+
+/** Créditos y funciones de IA del negocio (mismas condiciones que la conexión: si no, 404). */
+webRoutes.get('/clients/:clientId/ai', async (c) => {
+  const clientId = c.req.param('clientId').trim()
+  if (!CLIENT_ID.test(clientId)) return c.json({ error: 'not_found' }, 404)
+  const client = await clients().findOne({ clientId }, { projection: { clientId: 1, active: 1, webAccess: 1, ai: 1 } })
+  if (!client || !client.active || client.webAccess !== true) return c.json({ error: 'not_found' }, 404)
+  return c.json(await aiClientStatus(client))
+})
+
+/**
+ * Reserva un uso: { clientId, feature, userName }. 200 { usageId, provider, model, input, prompt, credits, status } o
+ * 403/429 { error: disabled | feature_disabled | quota | daily_limit | rate_limit | budget, status }.
+ */
+webRoutes.post('/ai/reserve', async (c) => {
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+  const clientId = typeof body?.clientId === 'string' ? body.clientId.trim() : ''
+  const feature = parseFeature(body?.feature)
+  if (!CLIENT_ID.test(clientId) || !feature) return c.json({ error: 'bad_request' }, 400)
+  const userName = typeof body?.userName === 'string' ? body.userName.trim() || null : null
+  const r = await reserveAi(clientId, feature, userName)
+  if (r.ok) return c.json(r)
+  return c.json({ error: r.error, status: r.status ?? null }, r.error === 'rate_limit' ? 429 : 403)
+})
+
+/** Confirma un uso: { clientId, usageId, ok, costUsd?, providerRef?, durationMs?, error? }. */
+webRoutes.post('/ai/complete', async (c) => {
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+  const clientId = typeof body?.clientId === 'string' ? body.clientId.trim() : ''
+  const usageId = typeof body?.usageId === 'string' ? body.usageId : ''
+  if (!CLIENT_ID.test(clientId) || !usageId) return c.json({ error: 'bad_request' }, 400)
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+  const done = await completeAi({
+    clientId, usageId, ok: body?.ok === true, costUsd: num(body?.costUsd), providerRef: str(body?.providerRef),
+    durationMs: num(body?.durationMs), error: str(body?.error),
+  })
+  return c.json({ ok: done })
 })
 
 /** Letras minúsculas y números sin los que se confunden (0/o, 1/l): 12 caracteres ≈ 60 bits. */

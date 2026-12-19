@@ -216,3 +216,21 @@ que usa el botón *Enviar prueba* de UPK Web (`/api/push/test`).
 agrega al env de `/components` como `UPK_IMAGES_BASE_URL` (`imagesEnv` en `lib/components.ts`; solo si está definida, así
 la `revision` no cambia hasta configurarla). UPK Sync 1.8.5+ arma con ella `products.image` (dirección completa para el
 agente de WhatsApp) a partir de `imagePath` (columna `imagen`, la guarda la app con la orden `image` de UPK Web).
+
+## Funciones de IA de UPK Web (`src/lib/ai.ts` + `src/panel/aiPages.tsx`, menú *IA*; rama `integracion-catalogo`)
+UPK Server es solo el control: las claves de Replicate (imágenes) y OpenRouter (textos) viven en UPK Web (Vercel,
+`REPLICATE_API_TOKEN`, `OPENROUTER_API_KEY`) y las imágenes nunca pasan por el VPS. **Sin configuración no hay IA**:
+ni global (`settings._id=ai`: interruptor, `monthlyBudgetUsd` tope de gasto real de todos, `creditPriceUsd` para
+cobrar el excedente, `perMinuteLimit`, y por función `model`/`credits`/`estimatedCostUsd`/`input` plantilla JSON con
+`{{image}}` `{{prompt}}`/`prompt`) ni por cliente (`clients.ai`: `enabled`, `features`, `monthlyCredits`,
+`overageAllowed` + `overageMaxCredits`, `dailyMaxCredits`). El formulario global trae `SUGGESTED_FEATURES` sin guardar.
+«Asignar configuración a varios clientes» reemplaza `clients.ai` de los marcados (confirmación con la lista exacta).
+Funciones: `removeBackground` (hecha en Carga rápida de fotos), `enhancePhoto`, `productFields`, `whatsappPost`.
+API (token web): `GET /api/web/clients/:id/ai` (estado y créditos), `POST /api/web/ai/reserve {clientId, feature,
+userName}` → descuento **atómico** en `aiMonthly` (`_id` clientId|AAAA-MM, mes en `PUSH_TIMEZONE`; `findOneAndUpdate`
+con `credits <= límite − n` y tope diario por `days.DD`) o 403/429 `disabled|feature_disabled|quota|daily_limit|
+rate_limit|budget`; `POST /api/web/ai/complete {usageId, ok, costUsd?}` → si falló devuelve los créditos; el costo
+real reemplaza al estimado. Reservas sin confirmar → `expired` a los 15 min (se cobran). El excedente del mes se
+recalcula como `credits − monthlyCredits` (no se suma por uso). `aiUsage` guarda cada uso 400 días; `*|AAAA-MM` es el
+total global para el tope de gasto. Probado con Mongo temporal: 7 reservas simultáneas con 3+2 créditos → 5
+aceptadas; devolución, tope diario, tope global y límite por minuto.

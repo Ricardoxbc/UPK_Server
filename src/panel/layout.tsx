@@ -92,7 +92,7 @@ table{display:block;overflow-x:auto}
 
 const MENU: { group: string; items: [string, string][] }[] = [
   { group: 'Distribución', items: [['/panel/versions', 'Versiones'], ['/panel/global', 'Historial global'], ['/panel/launcher', 'Launcher']] },
-  { group: 'Clientes', items: [['/panel/clients', 'Clientes'], ['/panel/components', 'Sincronización']] },
+  { group: 'Clientes', items: [['/panel/clients', 'Clientes'], ['/panel/components', 'Sincronización'], ['/panel/ai', 'IA']] },
   { group: 'Registro', items: [['/panel/reports', 'Reportes'], ['/panel/audit', 'Auditoría']] },
   { group: 'Ajustes', items: [['/panel/tokens', 'Tokens'], ['/panel/support-devices', 'Dispositivos de soporte'], ['/panel/account', 'Cuenta']] },
 ]
@@ -118,8 +118,8 @@ export function Layout(props: {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>{props.title} · UPK Server</title>
-        <link rel="stylesheet" href="/panel/style.css?v=5" />
-        <script src="/panel/panel.js?v=5" defer></script>
+        <link rel="stylesheet" href="/panel/style.css?v=6" />
+        <script src="/panel/panel.js?v=6" defer></script>
       </head>
       <body>
         {props.username ? (
@@ -256,6 +256,15 @@ document.querySelectorAll('form[data-confirm-clients]').forEach(function (form) 
     var msg = 'Esta versión quedará disponible SOLO para ' + ids.length + ' cliente(s):\\n\\n' + ids.join(', ');
     if (custom.length) msg += '\\n\\nATENCIÓN: tienen hoy una versión personalizada: ' + custom.join(', ');
     if (!confirm(msg + '\\n\\n¿Continuar?')) e.preventDefault();
+  });
+});
+// Asignar configuración de IA a varios clientes: confirmar con la lista exacta
+document.querySelectorAll('form[data-confirm-assign]').forEach(function (form) {
+  form.addEventListener('submit', function (e) {
+    var ids = [];
+    form.querySelectorAll('input[name=clientIds]:checked').forEach(function (b) { ids.push(b.value); });
+    if (!ids.length) { alert('Marque al menos un cliente.'); e.preventDefault(); return; }
+    if (!confirm('Se reemplazará la configuración de IA de ' + ids.length + ' cliente(s):\n\n' + ids.join(', ') + '\n\n¿Continuar?')) e.preventDefault();
   });
 });
 // ---------- Subidas con progreso ----------
