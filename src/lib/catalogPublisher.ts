@@ -15,6 +15,8 @@ import { syncSettings, webCommandsFor } from './components.js'
 const FULL_REFRESH_MS = 6 * 3600_000
 
 const fingerprints = new Map<string, { fp: string; at: number }>()
+/** Bases a las que ya se les creó el índice de `products.updatedAt` en este proceso (createIndex es idempotente). */
+const indexed = new Set<string>()
 let timer: NodeJS.Timeout | null = null
 let running = false
 
@@ -75,7 +77,7 @@ async function runCycle(): Promise<void> {
     for (const client of list) {
       const web = webCommandsFor(client, syncSettings(client))
       if (!web.enabled || !web.mongoUri || !web.mongoDb) continue
-      const fp = await productsFingerprint(web.mongoUri, web.mongoDb)
+      const fp = await productsFingerprint(web.mongoUri, web.mongoDb, client.clientId)
       if (fp === null) continue
       const last = fingerprints.get(client.clientId)
       if (last && last.fp === fp && Date.now() - last.at < FULL_REFRESH_MS) continue
@@ -92,17 +94,28 @@ async function runCycle(): Promise<void> {
   if (published > 0) console.log(`[catalog] ${published} catálogo(s) enviados a publicar`)
 }
 
-/** «cantidad|último updatedAt» de los productos de la copia (null = no se pudo leer). */
-async function productsFingerprint(mongoUri: string, mongoDb: string): Promise<string | null> {
+/**
+ * «cantidad|último updatedAt» de los productos de la copia (null = no se pudo leer). Por índice, sin recorrer la
+ * colección: la cantidad sale de los metadatos (estimatedDocumentCount) y el último cambio de `updatedAt: -1`, que se
+ * crea la primera vez (UPK Sync no lo crea; con el usuario readWrite del negocio se puede).
+ */
+async function productsFingerprint(mongoUri: string, mongoDb: string, clientId: string): Promise<string | null> {
   const mc = new MongoClient(mongoUri, {
     maxPoolSize: 1, serverSelectionTimeoutMS: 8000, connectTimeoutMS: 8000, socketTimeoutMS: 30_000, appName: 'upk-server-catalog',
   })
   try {
     await mc.connect()
-    const [r] = await mc.db(mongoDb).collection('products').aggregate<{ n: number; u: Date | null }>([
-      { $group: { _id: null, n: { $sum: 1 }, u: { $max: '$updatedAt' } } },
-    ]).toArray()
-    return r ? `${r.n}|${r.u instanceof Date ? r.u.getTime() : ''}` : '0|'
+    const products = mc.db(mongoDb).collection('products')
+    if (!indexed.has(clientId)) {
+      await products.createIndex({ updatedAt: -1 }, { name: 'updatedAt_-1' }).catch(() => {})
+      indexed.add(clientId)
+    }
+    const [n, last] = await Promise.all([
+      products.estimatedDocumentCount(),
+      products.findOne({}, { sort: { updatedAt: -1 }, projection: { _id: 0, updatedAt: 1 } }),
+    ])
+    const u = last?.updatedAt
+    return `${n}|${u instanceof Date ? u.getTime() : ''}`
   } catch {
     return null
   } finally {

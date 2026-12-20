@@ -163,6 +163,10 @@ Página pública: UPK Web publica `catalogs/<slug>.json` en R2 y la sirve Cloudf
 una huella de `products` (cantidad + máximo `updatedAt`, comparada con la anterior en memoria: no depende del reloj del
 equipo) de cada negocio con catálogo y, si cambió (o cada 6 h), llama `POST {WEB_APP_URL}/api/internal/catalog/publish
 {clientId, slug}`. El panel lo pide al momento al suspender/quitar la suspensión y al guardar la fila del cliente.
+La huella va por índice (`estimatedDocumentCount` + el último `updatedAt` con el índice `updatedAt_-1`, que crea UPK Server
+la primera vez; UPK Sync no lo crea). En UPK Web, *Más › Catálogo web* tiene «Actualizar ahora» (`POST /api/catalog/publish`):
+publica al momento si el catálogo está permitido, sin suspender y encendido; una vez por minuto por negocio
+(`webSettings` _id `catalogPublish`.`manualAt`, límite atómico) y no sube nada si la huella del documento no cambió.
 
 ## Pedidos del catálogo (`src/lib/catalogOrders.ts` + `src/routes/catalogOrders.ts`)
 El comprador envía «directo a la tienda» a la función de Pages (`/c/<slug>/pedido/enviar`), que verifica Turnstile y
