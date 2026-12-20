@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { audit, clients, type Client } from '../lib/db.js'
 import {
   AI_FEATURES, aiMonthly, aiUsage, clientAiProblem, currentMonth, expireReservations, FEATURE_INFO, featureProblem, getAiSettings,
-  overageByMonth, parseFeature, previousMonth, saveAiSettings, SUGGESTED_FEATURES,
+  overageByMonth, parseFeature, previousMonth, saveAiSettings, serialCreditsOf, SUGGESTED_FEATURES,
   type AiFeature, type AiFeatureSettings, type AiMonthly, type AiSettings, type ClientAiSettings,
 } from '../lib/ai.js'
 import { Layout, formatDate } from './layout.js'
@@ -230,6 +230,9 @@ function FeatureFields(props: { feature: AiFeature; value: AiFeatureSettings }) 
           <input name={`${f}.model`} value={v.model} placeholder={SUGGESTED_FEATURES[f].model} size={30} title="Modelo" />
           <span>Créditos <input name={`${f}.credits`} type="number" min="1" max="1000" step="1" value={String(v.credits)} style="width:80px" /></span>
           <span>Costo aprox. <input name={`${f}.estimatedCostUsd`} type="number" min="0" max="5" step="0.0001" value={String(v.estimatedCostUsd)} style="width:100px" /> USD</span>
+          {f === 'readInvoice' && (
+            <span title="Se suman cuando el usuario marca «Leer también los seriales»">Seriales + <input name={`${f}.serialCredits`} type="number" min="0" max="100" step="1" value={String(serialCreditsOf(v))} style="width:64px" /> créditos</span>
+          )}
         </div>
         {replicate && (
           <div style="margin-top:8px"><span class="muted">Entrada del modelo (JSON con {'{{image}}'} y {'{{prompt}}'}):</span>
@@ -254,6 +257,7 @@ aiPages.post('/settings', async (c) => {
       estimatedCostUsd: num(f, `${feature}.estimatedCostUsd`),
       input: one(f, `${feature}.input`),
       prompt: one(f, `${feature}.prompt`),
+      ...(feature === 'readInvoice' ? { serialCredits: num(f, `${feature}.serialCredits`) } : {}),
     }
     const problem = featureProblem(feature, value)
     if (problem) return redirectWith(c, '/panel/ai', 'error', problem)
@@ -357,7 +361,7 @@ async function clientPage(c: Context<PanelEnv>, client: Client) {
               <td>{u.userName ?? '—'}</td>
               <td><span class={`tag ${u.status === 'succeeded' ? 'ok' : u.status === 'failed' ? 'failed' : u.status === 'expired' ? 'expired' : ''}`}>{STATUS[u.status]}</span>
                 {u.error && <div class="muted" style="font-size:12px">{u.error}</div>}</td>
-              <td class="num">{u.status === 'failed' ? <s>{u.credits}</s> : u.credits}{u.overageCredits ? <span class="muted"> ({u.overageCredits} extra)</span> : ''}</td>
+              <td class="num">{u.status === 'failed' ? <s>{u.credits}</s> : u.credits}{u.overageCredits ? <span class="muted"> ({u.overageCredits} extra)</span> : ''}{u.serials ? <span class="muted"> · con seriales</span> : ''}</td>
               <td class="num">{usd(u.costUsd)}{u.costEstimated && <span class="muted"> ≈</span>}</td>
               <td class="muted" style="font-size:12px">{u.model}{u.durationMs ? ` · ${(u.durationMs / 1000).toFixed(1)} s` : ''}</td>
             </tr>

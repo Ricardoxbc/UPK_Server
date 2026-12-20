@@ -234,7 +234,13 @@ catálogo: «Rellenar con IA», solo lo vacío, marcado en morado y con Deshacer
 dólares/bolívares, Instagram y dirección del catálogo, fondos y diseños—; la IA solo escribe el texto),
 `readInvoice` (Ingresos › Leer factura: 1–3 fotos o un PDF → OpenRouter con visión → líneas emparejadas en UPK Web por código,
 por lo aprendido en `invoiceAliases` de la base del negocio o por nombre; la instrucción del panel se agrega a la de
-UPK Web). Una función nueva aparece en el formulario global con lo sugerido y apagada.
+UPK Web). El código del proveedor también vale si es el final del código de barras del negocio (uno solo), y dos colores
+distintos bajan el parecido. Una línea sin producto ofrece «Crear producto» (el formulario de Producto nuevo con nombre,
+costo, proveedor, categoría que aparece en la descripción y serial; se registra ya, sin stock inicial ni diferido).
+«Leer también los seriales» (`serials: true` en `/ai/reserve`): suma `features.readInvoice.serialCredits` (panel, sin dato = 1)
+y la misma lectura trae los IMEI de cada línea; UPK Web revisa el dígito de control, los repetidos y los ya registrados, y los
+buenos entran a la hoja de seriales del ingreso (con el color si la línea lo nombra). Hasta 5 páginas (≤ 4 MB juntas).
+Leer factura pide `reasoning: low`: con el razonamiento por defecto los modelos nuevos pasaban del minuto de Vercel. Una función nueva aparece en el formulario global con lo sugerido y apagada.
 Los Gemini actuales razonan antes de responder y esos tokens cuentan en `max_tokens`: UPK Web pide `reasoning: low` en los
 textos y trata `finish_reason: length` como fallo (devuelve los créditos). `google/gemini-2.5-flash` ya no existe en OpenRouter.
 API (token web): `GET /api/web/clients/:id/ai` (estado y créditos), `POST /api/web/ai/reserve {clientId, feature,

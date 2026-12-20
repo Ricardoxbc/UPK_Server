@@ -39,7 +39,7 @@ export const FEATURE_INFO: Record<AiFeature, { label: string; provider: AiProvid
   },
   readInvoice: {
     label: 'Leer factura de proveedor', provider: 'openrouter',
-    description: 'Fotos de la factura (hasta 3 páginas) → líneas para Ingresos; modelo con visión. La instrucción se agrega a la de UPK Web.',
+    description: 'Fotos de la factura (hasta 5 páginas) → líneas para Ingresos; modelo con visión. La instrucción se agrega a la de UPK Web. Con «Leer también los seriales» se cobran además los créditos de seriales.',
   },
 }
 
@@ -61,7 +61,7 @@ export const SUGGESTED_FEATURES: Record<AiFeature, AiFeatureSettings> = {
     enabled: false, model: 'google/gemini-3.5-flash-lite', credits: 1, estimatedCostUsd: 0.002, input: '', prompt: '',
   },
   readInvoice: {
-    enabled: false, model: 'google/gemini-3.8-flash', credits: 3, estimatedCostUsd: 0.01, input: '', prompt: '',
+    enabled: false, model: 'google/gemini-3.8-flash', credits: 3, estimatedCostUsd: 0.01, input: '', prompt: '', serialCredits: 1,
   },
 }
 
@@ -77,7 +77,12 @@ export interface AiFeatureSettings {
   input: string
   /** Instrucción fija de la función (p. ej. la de «Mejorar foto»). */
   prompt: string
+  /** Solo readInvoice: créditos que se suman cuando también se leen los seriales (sin dato = 1). */
+  serialCredits?: number
 }
+
+/** Créditos extra de «Leer factura» con seriales. */
+export const serialCreditsOf = (s: AiFeatureSettings) => (Number.isInteger(s.serialCredits) ? s.serialCredits! : 1)
 
 /** Documento único settings._id = "ai". */
 export interface AiSettings {
@@ -130,6 +135,8 @@ export interface AiUsage {
   costUsd: number
   costEstimated: boolean
   userName: string | null
+  /** Leer factura con seriales (los créditos ya los incluyen). */
+  serials?: boolean
   providerRef: string | null
   durationMs: number | null
   error: string | null
@@ -195,6 +202,9 @@ export function featureProblem(feature: AiFeature, s: AiFeatureSettings): string
   if (!MODEL_ID.test(s.model)) return `${label}: el modelo debe tener la forma dueño/modelo.`
   if (!Number.isInteger(s.credits) || s.credits < 1 || s.credits > 1000) return `${label}: los créditos deben ser un entero de 1 a 1000.`
   if (!(s.estimatedCostUsd >= 0 && s.estimatedCostUsd <= 5)) return `${label}: el costo estimado debe estar entre 0 y 5 USD.`
+  if (s.serialCredits !== undefined && (!Number.isInteger(s.serialCredits) || s.serialCredits < 0 || s.serialCredits > 100)) {
+    return `${label}: los créditos de seriales deben ser un entero de 0 a 100.`
+  }
   if (FEATURE_INFO[feature].provider === 'replicate') {
     let input: unknown
     try {
@@ -285,7 +295,9 @@ async function ensureMonthly(clientId: string, month: string): Promise<void> {
   }
 }
 
-export async function reserveAi(clientId: string, feature: AiFeature, userName: string | null): Promise<ReserveOk | { ok: false; error: ReserveError; status?: AiClientStatus }> {
+export async function reserveAi(
+  clientId: string, feature: AiFeature, userName: string | null, opts: { serials?: boolean } = {},
+): Promise<ReserveOk | { ok: false; error: ReserveError; status?: AiClientStatus }> {
   const [settings, client] = await Promise.all([
     getAiSettings(),
     clients().findOne({ clientId }, { projection: { clientId: 1, active: 1, webAccess: 1, ai: 1 } }),
@@ -310,7 +322,8 @@ export async function reserveAi(clientId: string, feature: AiFeature, userName: 
   }
 
   // Créditos: descuento atómico solo si alcanza (plan + excedente permitido) y no pasa del tope diario
-  const n = fs.credits
+  const serials = feature === 'readInvoice' && opts.serials === true
+  const n = fs.credits + (serials ? serialCreditsOf(fs) : 0)
   const limit = ai.monthlyCredits + (ai.overageAllowed ? ai.overageMaxCredits : 0)
   const filter: Record<string, unknown> = { _id: `${clientId}|${month}`, credits: { $lte: limit - n } }
   if (ai.dailyMaxCredits !== null) {
@@ -337,7 +350,7 @@ export async function reserveAi(clientId: string, feature: AiFeature, userName: 
   const usage: AiUsage = {
     clientId, month, day, feature, provider: FEATURE_INFO[feature].provider, model: fs.model, credits: n, overageCredits: overage,
     status: 'reserved', costUsd: fs.estimatedCostUsd, costEstimated: true, userName: userName?.slice(0, 80) ?? null,
-    providerRef: null, durationMs: null, error: null, createdAt: now, completedAt: null,
+    ...(serials ? { serials: true } : {}), providerRef: null, durationMs: null, error: null, createdAt: now, completedAt: null,
   }
   const { insertedId } = await aiUsage().insertOne(usage)
   return {
@@ -423,7 +436,7 @@ export interface AiClientStatus {
   enabled: boolean
   month: string
   /** Funciones que el cliente puede usar ahora, con su costo en créditos. */
-  features: { id: AiFeature; label: string; credits: number }[]
+  features: { id: AiFeature; label: string; credits: number; serialCredits?: number }[]
   includedCredits: number
   usedCredits: number
   /** Créditos del plan que quedan este mes. */
@@ -441,7 +454,10 @@ export async function aiClientStatus(client: Pick<Client, 'clientId' | 'active' 
   const enabled = !!(s?.enabled && client.active && client.webAccess === true && ai?.enabled)
   const features = enabled && ai
     ? AI_FEATURES.filter((f) => s!.features[f]?.enabled && ai.features.includes(f))
-      .map((f) => ({ id: f, label: FEATURE_INFO[f].label, credits: s!.features[f].credits }))
+      .map((f) => ({
+        id: f, label: FEATURE_INFO[f].label, credits: s!.features[f].credits,
+        ...(f === 'readInvoice' ? { serialCredits: serialCreditsOf(s!.features[f]) } : {}),
+      }))
     : []
   const used = m?.credits ?? 0
   return {

@@ -160,13 +160,14 @@ webRoutes.get('/clients/:clientId/ai/plan', async (c) => {
  * Reserva un uso: { clientId, feature, userName }. 200 { usageId, provider, model, input, prompt, credits, status } o
  * 403/429 { error: disabled | feature_disabled | quota | daily_limit | rate_limit | budget, status }.
  */
+/** Reserva un uso: { clientId, feature, userName?, serials? } (serials: Leer factura con seriales, cobra los créditos extra). */
 webRoutes.post('/ai/reserve', async (c) => {
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
   const clientId = typeof body?.clientId === 'string' ? body.clientId.trim() : ''
   const feature = parseFeature(body?.feature)
   if (!CLIENT_ID.test(clientId) || !feature) return c.json({ error: 'bad_request' }, 400)
   const userName = typeof body?.userName === 'string' ? body.userName.trim() || null : null
-  const r = await reserveAi(clientId, feature, userName)
+  const r = await reserveAi(clientId, feature, userName, { serials: body?.serials === true })
   if (r.ok) return c.json(r)
   return c.json({ error: r.error, status: r.status ?? null }, r.error === 'rate_limit' ? 429 : 403)
 })
