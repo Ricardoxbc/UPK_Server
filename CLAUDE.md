@@ -225,10 +225,14 @@ cobrar el excedente, `perMinuteLimit`, y por función `model`/`credits`/`estimat
 `{{image}}` `{{prompt}}`/`prompt`) ni por cliente (`clients.ai`: `enabled`, `features`, `monthlyCredits`,
 `overageAllowed` + `overageMaxCredits`, `dailyMaxCredits`). El formulario global trae `SUGGESTED_FEATURES` sin guardar.
 «Asignar configuración a varios clientes» reemplaza `clients.ai` de los marcados (confirmación con la lista exacta).
-Funciones: `removeBackground` (hecha en Carga rápida de fotos), `enhancePhoto`, `productFields`, `whatsappPost`,
+Funciones: `removeBackground` (hecha en Carga rápida de fotos), `enhancePhoto`, `productFields` (Detalles del producto del
+catálogo: «Rellenar con IA», solo lo vacío, marcado en morado y con Deshacer), `whatsappPost` (Catálogo web › Publicaciones para las redes: la imagen se dibuja en el navegador —precio 1/2/3,
+dólares/bolívares, Instagram y dirección del catálogo, fondos y diseños—; la IA solo escribe el texto),
 `readInvoice` (Ingresos › Leer factura: 1–3 fotos o un PDF → OpenRouter con visión → líneas emparejadas en UPK Web por código,
 por lo aprendido en `invoiceAliases` de la base del negocio o por nombre; la instrucción del panel se agrega a la de
 UPK Web). Una función nueva aparece en el formulario global con lo sugerido y apagada.
+Los Gemini actuales razonan antes de responder y esos tokens cuentan en `max_tokens`: UPK Web pide `reasoning: low` en los
+textos y trata `finish_reason: length` como fallo (devuelve los créditos). `google/gemini-2.5-flash` ya no existe en OpenRouter.
 API (token web): `GET /api/web/clients/:id/ai` (estado y créditos), `POST /api/web/ai/reserve {clientId, feature,
 userName}` → descuento **atómico** en `aiMonthly` (`_id` clientId|AAAA-MM, mes en `PUSH_TIMEZONE`; `findOneAndUpdate`
 con `credits <= límite − n` y tope diario por `days.DD`) o 403/429 `disabled|feature_disabled|quota|daily_limit|

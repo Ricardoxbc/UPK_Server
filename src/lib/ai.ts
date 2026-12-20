@@ -34,7 +34,7 @@ export const FEATURE_INFO: Record<AiFeature, { label: string; provider: AiProvid
     description: 'Propone marca, características y descripción a partir del nombre y la foto.',
   },
   whatsappPost: {
-    label: 'Publicaciones para WhatsApp', provider: 'openrouter',
+    label: 'Publicaciones para las redes', provider: 'openrouter',
     description: 'Texto de la oferta a partir de productos del catálogo (la imagen se arma en el navegador).',
   },
   readInvoice: {
@@ -55,13 +55,13 @@ export const SUGGESTED_FEATURES: Record<AiFeature, AiFeatureSettings> = {
     prompt: 'Foto de producto para catálogo: mismo producto, fondo blanco limpio, luz de estudio suave, nítida y centrada. No cambies textos, etiquetas, colores ni la forma del producto.',
   },
   productFields: {
-    enabled: false, model: 'google/gemini-2.5-flash', credits: 1, estimatedCostUsd: 0.002, input: '', prompt: '',
+    enabled: false, model: 'google/gemini-3.5-flash-lite', credits: 1, estimatedCostUsd: 0.002, input: '', prompt: '',
   },
   whatsappPost: {
-    enabled: false, model: 'google/gemini-2.5-flash', credits: 1, estimatedCostUsd: 0.002, input: '', prompt: '',
+    enabled: false, model: 'google/gemini-3.5-flash-lite', credits: 1, estimatedCostUsd: 0.002, input: '', prompt: '',
   },
   readInvoice: {
-    enabled: false, model: 'google/gemini-2.5-flash', credits: 3, estimatedCostUsd: 0.01, input: '', prompt: '',
+    enabled: false, model: 'google/gemini-3.8-flash', credits: 3, estimatedCostUsd: 0.01, input: '', prompt: '',
   },
 }
 
