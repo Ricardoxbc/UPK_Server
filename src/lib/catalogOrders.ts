@@ -44,7 +44,7 @@ export type CreateResult =
 interface CatalogSettingsDoc {
   enabled?: boolean
   products?: { mode?: string; categoryIds?: number[]; priceLevel?: number; stock?: string }
-  orders?: { channel?: string; askAddress?: boolean }
+  orders?: { channel?: string; askName?: boolean; askAddress?: boolean }
 }
 
 // ---------------------------------------------------------------- conexiones
@@ -151,7 +151,8 @@ export function readOrderInput(body: unknown): OrderInput | null {
     note: clean(b.note, 280),
     items: [...merged.values()].map(({ id, qty, variant }) => (variant ? { id, qty, variant } : { id, qty })),
   }
-  if (input.buyer.name.length < 2 || !/\d{7,}/.test(input.buyer.phone.replace(/\D/g, ''))) return null
+  // El nombre lo exige o no cada negocio (createCatalogOrder)
+  if (!/\d{7,}/.test(input.buyer.phone.replace(/\D/g, ''))) return null
   return input
 }
 
@@ -184,6 +185,10 @@ export async function createCatalogOrder(input: OrderInput): Promise<CreateResul
   const settingsDoc = await db.collection<{ _id: string; settings?: CatalogSettingsDoc }>('webSettings').findOne({ _id: 'catalog' })
   const s: CatalogSettingsDoc = settingsDoc?.settings ?? {}
   if (s.enabled !== true || (s.orders?.channel !== 'upk' && s.orders?.channel !== 'both')) return notFound
+  // Obligatorio salvo que el negocio lo haga opcional (sin el dato = obligatorio, como antes de esa opción)
+  if (s.orders?.askName !== false && input.buyer.name.length < 2) {
+    return { ok: false, status: 400, error: 'name', message: 'Escribe tu nombre.' }
+  }
   if (s.orders?.askAddress === true && input.buyer.address.length < 5) {
     return { ok: false, status: 400, error: 'address', message: 'Escribe la dirección de entrega.' }
   }
