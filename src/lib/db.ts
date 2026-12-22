@@ -435,6 +435,34 @@ export interface Admin {
   username: string
   passwordHash: string
   createdAt: Date
+  /** Va en la cookie de sesión: al subirla (cambio de clave, dos pasos) dejan de valer las sesiones anteriores. */
+  sessionVersion?: number
+  /** Verificación en dos pasos activa (lib/totp.ts). */
+  twoFactor?: { secret: string; lastStep: number; recoveryHashes: string[]; enabledAt: Date }
+  /** Clave mostrada en el QR y aún sin confirmar con un código. */
+  twoFactorPending?: { secret: string; createdAt: Date }
+}
+
+/**
+ * Launcher que consultó con un cliente.id que no existe: queda aquí (panel › Clientes) hasta aprobarlo o descartarlo.
+ * Se borra solo a los 30 días sin consultar.
+ */
+export interface ClientRequest {
+  _id?: ObjectId
+  clientId: string
+  version: string
+  machine: string
+  mode: string
+  ip: string | null
+  firstSeenAt: Date
+  lastSeenAt: Date
+}
+
+/** Intentos de contraseña de UPK Web (lib/loginAttempts.ts); caduca solo. */
+export interface WebLoginAttempt {
+  _id: string
+  count: number
+  expireAt: Date
 }
 
 export interface ApiToken {
@@ -543,6 +571,9 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('aiUsage').createIndex({ status: 1, createdAt: 1 })
   await d.collection('aiUsage').createIndex({ createdAt: 1 }, { expireAfterSeconds: 400 * 24 * 3600 })
   await d.collection('aiMonthly').createIndex({ month: 1 })
+  await d.collection('clientRequests').createIndex({ clientId: 1 }, { unique: true })
+  await d.collection('clientRequests').createIndex({ lastSeenAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 })
+  await d.collection('webLoginAttempts').createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 })
 }
 
 /** Base conectada (para módulos con colecciones propias, p. ej. lib/ai.ts). */
@@ -565,6 +596,8 @@ export const componentReports = () => collection<ComponentReport>('componentRepo
 export const clientMachines = () => collection<ClientMachine>('clientMachines')
 export const identifications = () => collection<Identification>('identifications')
 export const admins = () => collection<Admin>('admins')
+export const clientRequests = () => collection<ClientRequest>('clientRequests')
+export const webLoginAttempts = () => collection<WebLoginAttempt>('webLoginAttempts')
 export const apiTokens = () => collection<ApiToken>('apiTokens')
 export const auditLog = () => collection<AuditEntry>('auditLog')
 export const launcherReleases = () => collection<LauncherRelease>('launcherReleases')

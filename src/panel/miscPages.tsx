@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono'
-import { generateToken, hashPassword, hashToken, checkCredentials } from '../lib/auth.js'
-import { admins, apiTokens, audit, auditLog, clients, reports, versions, REPORT_RESULTS } from '../lib/db.js'
+import { generateToken, hashToken } from '../lib/auth.js'
+import { apiTokens, audit, auditLog, clients, reports, versions, REPORT_RESULTS } from '../lib/db.js'
 import { compareVersions } from '../lib/version.js'
 import { Layout, formatDate } from './layout.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
@@ -156,53 +156,4 @@ miscPages.post('/tokens/:id/revoke', async (c) => {
   const token = await apiTokens().findOneAndUpdate({ _id: id }, { $set: { revoked: true } })
   if (token) await audit(c.get('username'), 'token.revoke', token.name)
   return redirectWith(c, '/panel/tokens', 'ok', 'Token revocado.')
-})
-
-// ---------- Cuenta y administradores ----------
-miscPages.get('/account', async (c) => {
-  const list = await admins().find({}, { projection: { username: 1, createdAt: 1 } }).toArray()
-  return c.html(
-    <Layout title="Cuenta" username={c.get('username')} active="/panel/account" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Cuenta</h1>
-      <h2>Cambiar mi clave</h2>
-      <form method="post" action="/panel/account/password" class="grid box">
-        <label>Clave actual</label><input type="password" name="current" required autocomplete="current-password" />
-        <label>Nueva clave</label><input type="password" name="next" required minlength={10} autocomplete="new-password" />
-        <span></span><button class="primary">Cambiar clave</button>
-      </form>
-      <h2>Administradores</h2>
-      <table><tbody>{list.map((a) => <tr><td>{a.username}</td><td class="muted">desde {formatDate(a.createdAt)}</td></tr>)}</tbody></table>
-      <form method="post" action="/panel/account/admins" class="grid box">
-        <label>Usuario</label><input name="username" required pattern="[A-Za-z0-9._\-]{3,30}" />
-        <label>Clave</label><input type="password" name="password" required minlength={10} autocomplete="new-password" />
-        <span></span><button>Agregar administrador</button>
-      </form>
-    </Layout>,
-  )
-})
-
-miscPages.post('/account/password', async (c) => {
-  const form = await c.req.parseBody()
-  const username = c.get('username')
-  const next = String(form.next ?? '')
-  if (!(await checkCredentials(username, String(form.current ?? '')))) {
-    return redirectWith(c, '/panel/account', 'error', 'La clave actual no es correcta')
-  }
-  if (next.length < 10) return redirectWith(c, '/panel/account', 'error', 'La nueva clave debe tener al menos 10 caracteres')
-  await admins().updateOne({ username }, { $set: { passwordHash: await hashPassword(next) } })
-  await audit(username, 'account.password')
-  return redirectWith(c, '/panel/account', 'ok', 'Clave cambiada.')
-})
-
-miscPages.post('/account/admins', async (c) => {
-  const form = await c.req.parseBody()
-  const username = String(form.username ?? '').trim()
-  const password = String(form.password ?? '')
-  if (!/^[A-Za-z0-9._-]{3,30}$/.test(username) || password.length < 10) {
-    return redirectWith(c, '/panel/account', 'error', 'Usuario (3–30 caracteres) y clave (mín. 10) requeridos')
-  }
-  if (await admins().findOne({ username })) return redirectWith(c, '/panel/account', 'error', 'Ese usuario ya existe')
-  await admins().insertOne({ username, passwordHash: await hashPassword(password), createdAt: new Date() })
-  await audit(c.get('username'), 'admin.create', username)
-  return redirectWith(c, '/panel/account', 'ok', `Administrador ${username} creado.`)
 })

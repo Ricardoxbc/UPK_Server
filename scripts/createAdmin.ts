@@ -15,7 +15,7 @@ if (!username || !password || password.length < 10) {
 await connect()
 const result = await admins().updateOne(
   { username },
-  { $set: { passwordHash: await hashPassword(password) }, $setOnInsert: { username, createdAt: new Date() } },
+  { $set: { passwordHash: await hashPassword(password) }, $inc: { sessionVersion: 1 }, $setOnInsert: { username, createdAt: new Date() } },
   { upsert: true },
 )
 console.log(result.upsertedCount ? `Administrador "${username}" creado.` : `Clave de "${username}" restablecida.`)

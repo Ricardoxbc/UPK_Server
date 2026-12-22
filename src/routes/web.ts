@@ -1,7 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { Hono, type MiddlewareHandler } from 'hono'
+import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import { config } from '../lib/config.js'
 import { aiClientPlan, aiClientStatus, completeAi, parseFeature, reserveAi } from '../lib/ai.js'
+import { attemptSucceeded, startAttempt, type AttemptInput } from '../lib/loginAttempts.js'
 import { catalogStatus, setCatalogSlug } from '../lib/catalog.js'
 import { clients } from '../lib/db.js'
 import { sendTestPush } from '../lib/pushNotifications.js'
@@ -67,6 +68,33 @@ async function webClient(rawId: string) {
   const client = await clients().findOne({ clientId }, { projection: { clientId: 1, active: 1, webAccess: 1, mediaId: 1, catalog: 1 } })
   return client && client.active && client.webAccess === true ? client : null
 }
+
+/** Datos del intento de contraseña, o null si faltan. */
+async function attemptInput(c: Context): Promise<AttemptInput | null> {
+  const b = await c.req.json().catch(() => null) as Record<string, unknown> | null
+  const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+  const scope = b?.scope === 'login' || b?.scope === 'password' ? b.scope : null
+  const clientId = s(b?.clientId, 64)
+  const user = s(b?.user, 64)
+  return scope && clientId && user ? { scope, clientId, user, ip: s(b?.ip, 64) || null } : null
+}
+
+/**
+ * Límite de intentos de contraseña de UPK Web (lib/loginAttempts.ts). Se pide antes de comprobar la contraseña:
+ * {allowed, retryAfterSeconds}. No revela si el cliente o el usuario existen: cuenta igual cualquiera.
+ */
+webRoutes.post('/login-attempts', async (c) => {
+  const input = await attemptInput(c)
+  return input ? c.json(await startAttempt(input)) : c.json({ error: 'bad_request' }, 400)
+})
+
+/** La contraseña era correcta: ese intento no cuenta. */
+webRoutes.post('/login-attempts/success', async (c) => {
+  const input = await attemptInput(c)
+  if (!input) return c.json({ error: 'bad_request' }, 400)
+  await attemptSucceeded(input)
+  return c.json({ ok: true })
+})
 
 /**
  * Estado del catálogo web del negocio (Más › Catálogo web de UPK Web): si soporte lo habilitó o lo suspendió y su

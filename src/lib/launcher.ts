@@ -191,12 +191,35 @@ export function signedDownloadUrl(base: string, release: LauncherRelease, client
     `&expires=${expires}&sig=${downloadSignature(id, clientId, expires)}`
 }
 
+// ---------- URL de descarga de app.jar (misma idea, otra clave) ----------
+
+/** Alcanza para dejar el aviso de actualización abierto un rato; al siguiente inicio el Launcher recibe otra. */
+const APP_URL_HOURS = 6
+
+function appSignature(versionId: string, clientId: string, expires: number): string {
+  const key = createHmac('sha256', config.sessionSecret).update('app-download').digest()
+  return createHmac('sha256', key).update(`${versionId}|${clientId}|${expires}`).digest('base64url')
+}
+
+export function signedAppUrl(base: string, versionId: string, clientId: string): string {
+  const expires = Math.floor(Date.now() / 1000) + APP_URL_HOURS * 3600
+  return `${base}/api/v1/downloads/${versionId}?clientId=${encodeURIComponent(clientId)}` +
+    `&expires=${expires}&sig=${appSignature(versionId, clientId, expires)}`
+}
+
+export const checkAppSignature = (versionId: string, clientId: string, expires: string, sig: string): SignedCheck =>
+  checkSignature(appSignature, versionId, clientId, expires, sig)
+
 export type SignedCheck = 'ok' | 'expired' | 'invalid'
 
-export function checkDownloadSignature(releaseId: string, clientId: string, expires: string, sig: string): SignedCheck {
+export const checkDownloadSignature = (releaseId: string, clientId: string, expires: string, sig: string): SignedCheck =>
+  checkSignature(downloadSignature, releaseId, clientId, expires, sig)
+
+function checkSignature(sign: (id: string, clientId: string, expires: number) => string,
+  id: string, clientId: string, expires: string, sig: string): SignedCheck {
   const exp = Number(expires)
   if (!Number.isInteger(exp) || !sig) return 'invalid'
-  const expected = Buffer.from(downloadSignature(releaseId, clientId, exp))
+  const expected = Buffer.from(sign(id, clientId, exp))
   const given = Buffer.from(sig)
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return 'invalid'
   return exp * 1000 < Date.now() ? 'expired' : 'ok'

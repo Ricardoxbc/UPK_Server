@@ -31,7 +31,7 @@ Casos típicos:
 |---|---|
 | Cambio solo para el cliente A | Subir la versión asignada solo a `A` |
 | Nueva versión general para A, B y C | Subirla con **Global** y asignarla a A, B, C (botón "Marcar los que están en versión global"; los clientes con versión personalizada quedan sin marcar) |
-| Cliente nuevo | Agregarlo en **Clientes** (o se registra solo cuando su Launcher consulta) y asignarle su versión |
+| Cliente nuevo | Agregarlo en **Clientes** antes de instalar (si su Launcher consulta primero, queda en *Por aprobar*) y asignarle su versión |
 
 Reglas que evitan errores: solo se puede asignar a clientes registrados (evita errores de tipeo),
 un cliente no puede tener dos versiones con el mismo número, una versión publicada debe tener al
@@ -98,6 +98,8 @@ Panel: http://127.0.0.1:3000/panel · Salud: `/health`
 6. **Recursos**: límite de memoria 256 MB (Node usa `--max-old-space-size=160`).
 7. Desplegar, entrar al panel con el administrador inicial y **quitar `ADMIN_PASSWORD`**.
    (Para restablecer una clave: consola del servicio → `npm run create-admin -- <usuario> <clave>`.)
+   En **Cuenta**, activar la verificación en dos pasos y guardar los códigos de recuperación. Sin teléfono ni códigos:
+   consola del servicio → `npm run reset-2fa -- <usuario>`.
 8. Panel → **Tokens** → crear un token de publicación para la PC de desarrollo.
 
 EasyPanel muestra las variables de entorno en el log de construcción (`--build-arg`): no comparta
@@ -157,8 +159,8 @@ siempre se guarda y se sirve como `app.jar`.
 
 | Método y ruta | Uso |
 |---|---|
-| `GET /api/v1/update?clientId=ID&version=X[&machine=PC&machineId=HASH&mode=servidor&launcherVersion=Y]` | Consulta del Launcher. Registra/actualiza el cliente y, si el registro de equipos está activo, el equipo |
-| `GET /api/v1/downloads/{versionId}?clientId=ID` | Jar de una versión publicada asignada a ese cliente (admite `Range`) |
+| `GET /api/v1/update?clientId=ID&version=X[&machine=PC&machineId=HASH&mode=servidor&launcherVersion=Y]` | Consulta del Launcher. Actualiza el cliente (un ID que no existe no se crea: queda en *Clientes › Por aprobar*) y, si el registro de equipos está activo, el equipo |
+| `GET /api/v1/downloads/{versionId}?clientId&expires&sig` | URL firmada que entrega `/update` (6 h). Jar de una versión publicada asignada a ese cliente (admite `Range`) |
 | `POST /api/v1/report` | `{clientId, machine, fromVersion, toVersion, result, detail}`; `result` = updated / cancelled / failed / reverted / skipped / postponed |
 | `POST /api/v1/identify` | `{clientId, version, machine, hasApp}`: el Launcher sin `launcher.properties` verifica ID + versión (última publicada). No crea clientes; registra cada intento (panel → Clientes → Identificaciones) |
 | `POST /api/admin/versions` | Subida (multipart: `jar`, `version`, `signature`, `sha256`, `notes`, `mandatory`, `isGlobal`, `publish`, `clientIds`). `Authorization: Bearer <token>` |
@@ -171,7 +173,7 @@ siempre se guarda y se sirve como `app.jar`.
 Respuesta de ejemplo:
 ```json
 { "clientId": "CLI_A", "hasUpdate": true, "newVersion": "1.5.0",
-  "downloadUrl": "https://…/api/v1/downloads/6b08…?clientId=CLI_A", "sha256": "…", "signature": "…",
+  "downloadUrl": "https://…/api/v1/downloads/6b08…?clientId=CLI_A&expires=…&sig=…", "sha256": "…", "signature": "…",
   "minVersion": "1.5.0", "mandatory": true, "message": "Notas" }
 ```
 Si se define `NEW_API_URL`, la respuesta incluye `newApiUrl` y cada Launcher actualiza su
@@ -182,4 +184,5 @@ Si se define `NEW_API_URL`, la respuesta incluye `newApiUrl` y cada Launcher act
 `versions`, `clients`, `reports` (caducan a los 180 días; `component: launcher` para el Launcher), `admins`,
 `apiTokens` (solo el hash), `auditLog`, `launcherReleases`, `launcherLinks` (solo el hash; se borran 30 días
 después de vencer), `settings` (`_id: launcher` → `distribution`), `owners` (titulares: la persona dueña de varios
-clientes; cada cliente apunta a uno con `ownerId`). Los índices se crean al arrancar.
+clientes; cada cliente apunta a uno con `ownerId`), `clientRequests` (Launchers con un ID que no existe; 30 días),
+`webLoginAttempts` (intentos de contraseña de UPK Web; 15 minutos). Los índices se crean al arrancar.

@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises'
 import { ObjectId } from 'mongodb'
-import { audit, clients, versions, type AppVersion, type Client } from './db.js'
+import { audit, clientRequests, clients, versions, type AppVersion, type Client, type ClientRequest } from './db.js'
 import { field, looksLikeJar, storeVersionFile, type JarUpload } from './storage.js'
 import { verifySignature } from './signature.js'
 import { parseManifest, ZipReader } from './zip.js'
@@ -197,17 +197,27 @@ export function computeUpdate(
   }
 }
 
-/** Registra el contacto del cliente (lo crea si es la primera vez) y lo devuelve. */
-export async function touchClient(clientId: string, version: string, ip: string | null): Promise<Client> {
-  const result = await clients().findOneAndUpdate(
-    { clientId },
-    {
-      $set: { lastVersion: version, lastSeenAt: new Date(), lastIp: ip },
-      $setOnInsert: { clientId, name: '', active: true, createdAt: new Date() },
-    },
-    { upsert: true, returnDocument: 'after' },
-  )
-  return result as Client
+/** Registra el contacto de un cliente existente y lo devuelve; null si no existe (nunca lo crea). */
+export async function touchClient(clientId: string, version: string, ip: string | null): Promise<Client | null> {
+  return clients().findOneAndUpdate(
+    { clientId }, { $set: { lastVersion: version, lastSeenAt: new Date(), lastIp: ip } }, { returnDocument: 'after' })
+}
+
+/** Tope de solicitudes en espera: nadie puede llenar la base inventando identificadores. */
+const MAX_CLIENT_REQUESTS = 200
+
+/** Anota un Launcher con un cliente.id que no existe, para aprobarlo en el panel (Clientes › Por aprobar). */
+export async function recordClientRequest(r: Omit<ClientRequest, '_id' | 'firstSeenAt' | 'lastSeenAt'>): Promise<void> {
+  const now = new Date()
+  const { clientId, ...data } = r
+  try {
+    const known = await clientRequests().updateOne({ clientId }, { $set: { ...data, lastSeenAt: now } })
+    if (known.matchedCount || await clientRequests().countDocuments() >= MAX_CLIENT_REQUESTS) return
+    await clientRequests().insertOne({ clientId, ...data, firstSeenAt: now, lastSeenAt: now })
+  } catch (e) {
+    // Nunca impide responder al Launcher (p. ej. dos consultas a la vez del mismo ID nuevo)
+    if ((e as { code?: number }).code !== 11000) console.error('[clients] No se pudo anotar la solicitud:', e instanceof Error ? e.message : e)
+  }
 }
 
 export type ClientVersionKind = 'global' | 'custom' | 'unknown'

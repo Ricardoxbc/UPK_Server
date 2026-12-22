@@ -13,8 +13,9 @@ import {
 import { checkClientKey, computeComponents, isValidClientKey, syncSettings, webCommandsFor } from '../lib/components.js'
 import { currentRunner } from '../lib/webCommands.js'
 import { healthProblem, parseHealth } from '../lib/syncHealth.js'
-import { computeUpdate, touchClient } from '../lib/releases.js'
-import { checkDownloadSignature, hashLinkToken, launcherOffer } from '../lib/launcher.js'
+import { allowReport, isGuessing, recordUnknownClient } from '../lib/clientGuard.js'
+import { computeUpdate, recordClientRequest, touchClient } from '../lib/releases.js'
+import { checkAppSignature, checkDownloadSignature, hashLinkToken, launcherOffer, signedAppUrl } from '../lib/launcher.js'
 import { isValidClientId, maxVersion } from '../lib/version.js'
 
 export function clientIp(c: Context): string | null {
@@ -80,6 +81,7 @@ function launcherVersion(c: Context): string {
 /**
  * Consulta del Launcher: GET /api/v1/update?clientId=ID&version=1.4.0
  * [&machine=PC&machineId=hash&mode=servidor&launcherVersion=1.1.0]
+ * Un ID que no existe no crea el cliente: queda por aprobar en el panel.
  * Si el Launcher informa su versión y hay una más nueva, la respuesta trae además "launcher".
  */
 publicRoutes.get('/update', async (c) => {
@@ -88,15 +90,27 @@ publicRoutes.get('/update', async (c) => {
   if (!isValidClientId(clientId) || !version) {
     return c.json({ error: 'Parámetros requeridos: clientId (válido) y version' }, 400)
   }
-  const client = await touchClient(clientId, version, clientIp(c))
+  const ip = clientIp(c)
+  c.header('Cache-Control', 'no-store')
+  // El Launcher toma cualquier error como «sin novedades» y abre la app igual
+  if (isGuessing(ip)) return c.json({ error: 'Demasiadas consultas. Intente más tarde.' }, 429)
+  const client = await touchClient(clientId, version, ip)
+  if (!client) {
+    recordUnknownClient(ip, clientId)
+    const mode = text(c.req.query('mode'), 10)
+    await recordClientRequest({
+      clientId, version, ip, machine: text(c.req.query('machine'), 100), mode: mode === 'servidor' || mode === 'cliente' ? mode : '',
+    })
+    // Igual que un cliente sin versiones: no revela si el ID existe
+    return c.json({ clientId, hasUpdate: false, ...(config.newApiUrl ? { newApiUrl: config.newApiUrl } : {}) })
+  }
   await recordMachine(c, client, version)
   const assigned = await versions().find({ state: 'published', clientIds: clientId }).toArray()
   const base = publicBaseUrl(c)
   const response = computeUpdate(client, version, assigned,
-    (v) => `${base}/api/v1/downloads/${v._id!.toHexString()}?clientId=${encodeURIComponent(clientId)}`)
+    (v) => signedAppUrl(base, v._id!.toHexString(), clientId))
   if (config.newApiUrl) response.newApiUrl = config.newApiUrl
   const launcher = await launcherOffer(client, launcherVersion(c), base)
-  c.header('Cache-Control', 'no-store')
   return c.json(launcher ? { ...response, launcher } : response)
 })
 
@@ -228,12 +242,18 @@ async function sendFile(c: Context, filePath: string, expectedSize: number, labe
 
 /**
  * Descarga del jar con soporte de Range (el Launcher reanuda descargas canceladas).
- * Solo para un cliente al que la versión está asignada: nadie descarga la versión de otro.
+ * Solo con la URL firmada que entrega /update y para un cliente activo al que la versión está asignada: una dirección
+ * copiada de un registro deja de servir a las horas.
  */
 publicRoutes.get('/downloads/:versionId', async (c) => {
-  const id = parseObjectId(c.req.param('versionId'))
+  const versionId = c.req.param('versionId')
+  const id = parseObjectId(versionId)
   const clientId = text(c.req.query('clientId'), 60)
-  const version = id && clientId
+  const check = checkAppSignature(versionId, clientId, c.req.query('expires') ?? '', c.req.query('sig') ?? '')
+  if (check !== 'ok') {
+    return c.json({ error: check === 'expired' ? 'El enlace de descarga caducó. Abra de nuevo el sistema.' : 'Enlace de descarga inválido' }, 403)
+  }
+  const version = id && await clients().findOne({ clientId, active: true }, { projection: { _id: 1 } })
     ? await versions().findOne({ _id: id, state: 'published', clientIds: clientId })
     : null
   if (!version) return c.json({ error: 'Versión no disponible para este cliente' }, 404)
@@ -308,6 +328,9 @@ publicRoutes.post('/report', async (c) => {
   if (!isValidClientId(clientId) || !REPORT_RESULTS.includes(result)) {
     return c.json({ error: `Campos requeridos: clientId y result (${REPORT_RESULTS.join('/')})` }, 400)
   }
+  // De un cliente que no existe no se guarda nada (misma respuesta: no revela si existe)
+  if (!(await clients().findOne({ clientId }, { projection: { _id: 1 } }))) return c.json({ ok: true })
+  if (!allowReport(clientId)) return c.json({ error: 'Demasiados reportes' }, 429)
   const ip = clientIp(c)
   const component = text(body.component, 20) === 'launcher' ? 'launcher' : 'app'
   await reports().insertOne({
@@ -340,8 +363,13 @@ async function authorizeComponents(c: Context, clientId: string, machine: string
   if (!isValidClientId(clientId) || !isValidClientKey(key)) {
     return { error: c.json({ error: 'Parámetros requeridos: clientId válido y cabecera X-Client-Key' }, 400) }
   }
+  const ip = clientIp(c)
+  if (isGuessing(ip)) return { error: c.json({ error: 'Demasiadas consultas. Intente más tarde.' }, 429) }
   const client = await clients().findOne({ clientId })
-  if (!client) return { error: c.json({ error: 'Cliente no registrado' }, 404) }
+  if (!client) {
+    recordUnknownClient(ip, clientId)
+    return { error: c.json({ error: 'Cliente no registrado' }, 404) }
+  }
   const check = await checkClientKey(client, key, machine)
   if (check === 'mismatch') {
     console.warn(`[components] Clave rechazada para ${clientId} desde ${machine || '?'} (${clientIp(c) ?? '?'})`)

@@ -103,10 +103,25 @@ Límite de dispositivos con sesión abierta a la vez **por negocio**, sin import
 si se baja el límite, cierra las más nuevas.
 
 ## Identificación (launcher.properties perdido)
-`POST /api/v1/identify {clientId, version, machine, hasApp}` (en `routes/public.ts`): **no crea clientes**
-(a diferencia de `/update`). Acepta solo cliente existente + activo + versión = mayor publicada para él
+`POST /api/v1/identify {clientId, version, machine, hasApp}` (en `routes/public.ts`): **no crea clientes**.
+Acepta solo cliente existente + activo + versión = mayor publicada para él
 (`expectedVersion`; sin publicadas, `lastVersion`), comparada como **texto exacto** ("1.0" ≠ "1.0.0", a propósito). Mismo 403 para ID y versión (no revela si el ID existe); 5 fallos
 por IP → 429 durante 15 min (en memoria). Cada intento va a `identifications` (365 días) y se ve en *Clientes*.
+
+## Protección del panel y de las consultas sin clave
+- **Dos pasos** (`lib/totp.ts`, `panel/accountPages.tsx`): TOTP propio con `node:crypto` (QR con `qrcode-generator`), opcional por
+  administrador (`admins.twoFactor`: clave, `lastStep` = un código no sirve dos veces, hashes de 8 códigos de recuperación).
+  Login en dos pasos con la cookie `upk_login_step` (5 min). Emergencia: `npm run reset-2fa -- <usuario>`.
+- **Sesiones**: la cookie lleva `admins.sessionVersion`; subirla las cierra todas (cambio de clave, dos pasos, *Cerrar mis otras
+  sesiones*, `create-admin`, `reset-2fa`).
+- **`/update` no crea clientes**: un ID que no existe va a `clientRequests` (tope 200, 30 días) y se aprueba o descarta en
+  *Clientes › Por aprobar*; la respuesta es la de un cliente sin versiones. `/report` de un ID que no existe no se guarda.
+- `lib/clientGuard.ts` (en memoria): 10 ID distintos inexistentes por IP en una hora → 429 en `/update` y `/components`
+  (repetir el mismo ID mal escrito no cuenta); 120 reportes por cliente y hora. Las IP internas no se cuentan.
+- `app.jar` se descarga solo con la URL firmada de `/update` (`signedAppUrl`, 6 h). Quien conozca un `clientId` aún puede pedirla:
+  los Launchers instalados no envían clave en `/update`.
+- **Intentos de contraseña de UPK Web** (`lib/loginAttempts.ts`, `POST /api/web/login-attempts` y `…/success`): cuenta única en Mongo,
+  15 min: 8 por usuario e IP, 40 por usuario, 30 por IP. El intento se cuenta antes de comprobar la clave (atómico).
 
 ## Titulares y URIs de Mongo
 `owners` agrupa los clientes de una misma persona (`clients.ownerId`): en *Clientes* sale una fila por titular y su

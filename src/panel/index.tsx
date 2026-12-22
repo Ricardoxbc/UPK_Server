@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { audit } from '../lib/db.js'
-import { checkCredentials, endSession, isSameOrigin, requireSession, startSession } from '../lib/auth.js'
+import {
+  checkCredentials, endSession, isSameOrigin, requireSession, secondStepAdmin, startSecondStep, startSession, useSecondFactor,
+} from '../lib/auth.js'
 import { clientIp } from '../routes/public.js'
 import { Layout, PANEL_SCRIPT, STYLESHEET } from './layout.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
@@ -8,6 +10,7 @@ import { versionsPages } from './versionsPages.js'
 import { clientsPages } from './clientsPages.js'
 import { ownersPages } from './ownersPages.js'
 import { miscPages } from './miscPages.js'
+import { accountPages } from './accountPages.js'
 import { componentsPages } from './componentsPages.js'
 import { launcherPages } from './launcherPages.js'
 import { supportDevicesPages } from './supportDevicesPages.js'
@@ -18,7 +21,7 @@ export const panel = new Hono<PanelEnv>()
 panel.get('/style.css', (c) => c.body(STYLESHEET, 200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'max-age=3600' }))
 panel.get('/panel.js', (c) => c.body(PANEL_SCRIPT, 200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'max-age=3600' }))
 
-// ---------- Login (límite simple de intentos por IP) ----------
+// ---------- Login (límite simple de intentos por IP; en el código, también por usuario) ----------
 const attempts = new Map<string, { count: number; since: number }>()
 const WINDOW_MS = 15 * 60 * 1000
 
@@ -55,14 +58,60 @@ panel.post('/login', async (c) => {
   if (isBlocked(ip)) return redirectWith(c, '/panel/login', 'error', 'Demasiados intentos. Espere 15 minutos.')
   const form = await c.req.parseBody()
   const username = String(form.username ?? '').trim()
-  if (!(await checkCredentials(username, String(form.password ?? '')))) {
+  const admin = await checkCredentials(username, String(form.password ?? ''))
+  if (!admin) {
     recordFailure(ip)
     return redirectWith(c, '/panel/login', 'error', 'Usuario o clave incorrectos')
   }
+  if (admin.twoFactor) {
+    await startSecondStep(c, admin)
+    return c.redirect('/panel/login/code')
+  }
   attempts.delete(ip)
-  await startSession(c, username)
-  await audit(username, 'session.login', ip)
+  await startSession(c, admin.username)
+  await audit(admin.username, 'session.login', ip)
   return c.redirect('/panel/versions')
+})
+
+panel.get('/login/code', async (c) => {
+  if (!(await secondStepAdmin(c))) return c.redirect('/panel/login')
+  return c.html(
+    <Layout title="Verificación" error={query(c, 'error')}>
+      <div class="box" style="max-width:360px;margin:60px auto">
+        <h1>Verificación en dos pasos</h1>
+        <p class="muted">Escriba el código de 6 dígitos de su aplicación de autenticación, o uno de sus códigos de recuperación.</p>
+        <form method="post" action="/panel/login/code" class="actions">
+          <input name="code" required autofocus autocomplete="one-time-code" maxlength={20} size={16} placeholder="123456" />
+          <button class="primary">Continuar</button>
+        </form>
+        <p style="margin:14px 0 0"><a href="/panel/login">Volver</a></p>
+      </div>
+    </Layout>,
+  )
+})
+
+panel.post('/login/code', async (c) => {
+  if (!isSameOrigin(c)) return c.text('Origen no permitido', 403)
+  const admin = await secondStepAdmin(c)
+  if (!admin) return redirectWith(c, '/panel/login', 'error', 'Vuelva a escribir su usuario y clave')
+  const ip = clientIp(c) ?? '?'
+  // Solo llega aquí quien ya sabe la clave: contar por usuario no permite a un extraño bloquear al dueño
+  const userKey = `code:${admin.username}`
+  if (isBlocked(ip) || isBlocked(userKey)) return redirectWith(c, '/panel/login', 'error', 'Demasiados intentos. Espere 15 minutos.')
+  const used = await useSecondFactor(admin, String((await c.req.parseBody()).code ?? '').slice(0, 40))
+  if (!used) {
+    recordFailure(ip)
+    recordFailure(userKey)
+    if (isBlocked(userKey)) await audit(admin.username, 'session.2fa.blocked', ip)
+    return redirectWith(c, '/panel/login/code', 'error', 'Código incorrecto o ya usado')
+  }
+  attempts.delete(ip)
+  attempts.delete(userKey)
+  await startSession(c, admin.username)
+  await audit(admin.username, 'session.login', used === 'recovery' ? `${ip} (código de recuperación)` : ip)
+  return used === 'recovery'
+    ? redirectWith(c, '/panel/account', 'ok', 'Entró con un código de recuperación; ese ya no vale. Revise cuántos le quedan.')
+    : c.redirect('/panel/versions')
 })
 
 panel.post('/logout', (c) => {
@@ -80,4 +129,5 @@ panel.route('/components', componentsPages)
 panel.route('/launcher', launcherPages)
 panel.route('/support-devices', supportDevicesPages)
 panel.route('/ai', aiPages)
+panel.route('/account', accountPages)
 panel.route('/', miscPages)

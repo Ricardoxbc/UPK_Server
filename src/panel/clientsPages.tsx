@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import type { ObjectId } from 'mongodb'
 import {
-  audit, clientMachines, clients, identifications, owners, versions, type Client, type IdentifyResult, type Owner,
+  audit, clientMachines, clientRequests, clients, identifications, owners, versions, type Client, type IdentifyResult, type Owner,
 } from '../lib/db.js'
 import { clientVersionKinds, type ClientVersionKind } from '../lib/releases.js'
 import { compareVersions, isValidClientId } from '../lib/version.js'
@@ -159,15 +159,43 @@ clientsPages.get('/', async (c) => {
   // Los clientes con titular se muestran dentro de su titular; el resto, sueltos, ordenados todos juntos
   const rows = groupByOwner(list, ownerList)
   const idents = await identifications().find().sort({ createdAt: -1 }).limit(30).toArray()
+  const requests = await clientRequests().find().sort({ lastSeenAt: -1 }).toArray()
   const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000)
   const rejected = idents.filter((i) => i.result !== 'ok' && i.createdAt >= weekAgo).length
   return c.html(
     <Layout title="Clientes" username={c.get('username')} active="/panel/clients" ok={query(c, 'ok')} error={query(c, 'error')}>
       <h1>Clientes</h1>
       <p class="muted">El identificador es el <code>cliente.id</code> del <code>launcher.properties</code> de cada instalación.
-        Se registran solos cuando su Launcher consulta, o puede agregarlos aquí antes de instalar.
+        Agréguelos aquí antes de instalar; si un Launcher consulta con un ID que no existe, queda <b>por aprobar</b>.
         Un cliente inactivo no recibe actualizaciones. Los clientes de una misma persona (varias empresas o servidores)
         se agrupan en su <b>titular</b>.</p>
+      {requests.length > 0 && <>
+        <h2 id="por-aprobar">Por aprobar ({requests.length})</h2>
+        <p class="muted">Equipos que consultaron con un <code>cliente.id</code> que no está en la lista. Apruebe solo los que
+          reconozca: una instalación nueva suya. Si es un ID mal escrito, corríjalo en ese equipo y descarte la solicitud.
+          Mientras tanto la aplicación les abre normal, sin actualizaciones. Se borran a los 30 días sin consultar.</p>
+        <table>
+          <thead><tr><th>ID</th><th>Equipo</th><th>Versión</th><th>Primera vez</th><th>Última vez</th><th></th></tr></thead>
+          <tbody>
+            {requests.map((r) => (
+              <tr>
+                <td><b>{r.clientId}</b></td>
+                <td>{r.machine || '—'}<div class="muted">{[r.mode, r.ip].filter(Boolean).join(' · ')}</div></td>
+                <td>{r.version}</td><td>{formatDate(r.firstSeenAt)}</td><td>{formatDate(r.lastSeenAt)}</td>
+                <td>
+                  <form class="inline" method="post" action="/panel/clients/requests/approve">
+                    <input type="hidden" name="clientId" value={r.clientId} /><button class="primary">Aprobar</button>
+                  </form>{' '}
+                  <form class="inline" method="post" action="/panel/clients/requests/discard">
+                    <input type="hidden" name="clientId" value={r.clientId} /><button>Descartar</button>
+                  </form>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <h2>Registrados</h2>
+      </>}
       <table>
         <thead><tr><th>Cliente</th><th>Instalada</th><th>Disponible</th><th>Último contacto</th><th>Equipos (30 días)</th><th>Configuración</th></tr></thead>
         <tbody>
@@ -230,8 +258,32 @@ clientsPages.post('/', async (c) => {
     clientId, name: String(form.name ?? '').trim().slice(0, 100), active: true,
     lastVersion: null, lastSeenAt: null, lastIp: null, createdAt: new Date(),
   })
+  await clientRequests().deleteOne({ clientId })
   await audit(c.get('username'), 'client.create', clientId)
   return redirectWith(c, '/panel/clients', 'ok', `Cliente ${clientId} agregado.`)
+})
+
+/** Launcher con un cliente.id que no existía: se vuelve un cliente normal, sin versiones asignadas. */
+clientsPages.post('/requests/approve', async (c) => {
+  const clientId = String((await c.req.parseBody()).clientId ?? '')
+  const request = await clientRequests().findOne({ clientId })
+  if (!request) return redirectWith(c, '/panel/clients', 'error', 'Esa solicitud ya no existe')
+  await clients().updateOne({ clientId }, {
+    $setOnInsert: {
+      clientId, name: '', active: true, lastVersion: request.version, lastSeenAt: request.lastSeenAt, lastIp: request.ip,
+      createdAt: new Date(),
+    },
+  }, { upsert: true })
+  await clientRequests().deleteOne({ clientId })
+  await audit(c.get('username'), 'client.approve', `${clientId} (${request.machine || '?'}, ${request.ip ?? '?'})`)
+  return redirectWith(c, '/panel/clients', 'ok', `Cliente ${clientId} aprobado. Ya puede asignarle su versión.`)
+})
+
+clientsPages.post('/requests/discard', async (c) => {
+  const clientId = String((await c.req.parseBody()).clientId ?? '')
+  const r = await clientRequests().deleteOne({ clientId })
+  if (r.deletedCount) await audit(c.get('username'), 'client.discard', clientId)
+  return redirectWith(c, '/panel/clients', 'ok', 'Solicitud descartada. Si ese equipo vuelve a consultar, aparecerá de nuevo.')
 })
 
 /** Equipos que usaron este cliente.id (registro de equipos). */

@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node --max-old-space-size=160 dist/src/index.js",
     "create-admin": "node dist/scripts/createAdmin.js",
+    "reset-2fa": "node dist/scripts/resetTwoFactor.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
@@ -19,7 +20,8 @@
     "bcryptjs": "^3.0.3",
     "busboy": "^1.6.0",
     "hono": "^4.13.22",
-    "mongodb": "^7.9.1"
+    "mongodb": "^7.9.1",
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "@types/busboy": "^1.5.5",
