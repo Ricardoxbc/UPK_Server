@@ -15,6 +15,9 @@ import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, 
  *   - payables: deudas con proveedores que vencieron (administradores).
  *   - receivables: cuentas por cobrar cuyo plazo venció (administradores).
  *   - appDown: la app del negocio dejó de procesar las órdenes web (administradores).
+ *   - dailySummary: ventas, abonos, agotados y pedidos sin atender del día, una vez por día (administradores que lo
+ *     activaron). Cada dispositivo elige cuándo (`summaryAt`): al apagarse el equipo en la tarde o a una hora. No
+ *     depende del horario de silencio: la hora la eligió el usuario.
  *   - catalogOrders: pedido nuevo del catálogo web (todos los usuarios). No se revisa: lo envía al momento
  *     lib/catalogOrders.ts al recibir el pedido, también en el horario de silencio (un cliente está esperando).
  * Los `kinds` son los mismos de UPK Web (src/lib/pushKinds.ts): si se agrega uno allá, agregarlo aquí.
@@ -24,10 +27,12 @@ import { sendPush, vapidKeyObject, type PushSubscriptionKeys, type SendOptions, 
  * todo lo que ya estaba agotado o vencido).
  */
 
-export type PushKind = 'outOfStock' | 'lowStock' | 'payables' | 'receivables' | 'appDown' | 'catalogOrders'
+export type PushKind = 'outOfStock' | 'lowStock' | 'payables' | 'receivables' | 'appDown' | 'catalogOrders' | 'dailySummary'
 const ADMIN_ONLY: Record<PushKind, boolean> = {
-  outOfStock: false, lowStock: true, payables: true, receivables: true, appDown: true, catalogOrders: false,
+  outOfStock: false, lowStock: true, payables: true, receivables: true, appDown: true, catalogOrders: false, dailySummary: true,
 }
+/** Los que hay que activar a mano: si faltan en la suscripción, están apagados. */
+const OPT_IN = new Set<PushKind>(['dailySummary'])
 
 const QUIET_FROM = 21
 const QUIET_TO = 7
@@ -38,6 +43,15 @@ const FORGET_MS = 24 * 3600_000
 /** Tope de elementos leídos por revisión (una base anormal no debe llenar la memoria). */
 const MAX_ITEMS = 5000
 const DAY_MS = 86_400_000
+/** Resumen «al apagarse el equipo»: desde esta hora se mira si se apagó… */
+const SHUTDOWN_FROM = 13
+/** …y si a esta sigue encendido, llega igual. */
+const SHUTDOWN_LIMIT = 21
+/** Antes de esta hora un equipo sin responder puede ser un corte o el almuerzo: se espera más. */
+const EVENING_FROM = 17
+const EARLY_SHUTDOWN_MS = 45 * 60_000
+/** Campos de la suscripción que hacen falta para enviar. */
+const SUB_FIELDS = { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1, userId: 1, supportDeviceId: 1, summaryAt: 1, summaryDay: 1 }
 
 interface SubscriptionDoc extends PushSubscriptionKeys {
   isAdmin?: boolean
@@ -45,6 +59,10 @@ interface SubscriptionDoc extends PushSubscriptionKeys {
   /** Dispositivo de soporte de la sesión que la creó (solo el usuario de soporte; ver supportDevices.ts). */
   supportDeviceId?: string | null
   kinds?: Partial<Record<PushKind, boolean>>
+  /** Cuándo llega el resumen del día: 'shutdown' (o sin el dato) = al apagarse el equipo; un número = esa hora. */
+  summaryAt?: 'shutdown' | number
+  /** Último día resumido a este dispositivo (lo escribe este servicio). */
+  summaryDay?: string
 }
 
 export interface PushMessage {
@@ -68,6 +86,8 @@ interface Snapshot {
   receivables: Item[]
   /** null = la app no tiene procesador de órdenes (nunca dejó latido): no se avisa. */
   appDown: boolean | null
+  /** Última señal del equipo (procesador de órdenes o UPK Sync), en ms. */
+  aliveAt: number | null
 }
 
 let vapid: { keys: VapidKeys; key: KeyObject } | null = null
@@ -151,7 +171,7 @@ async function checkClient(client: Client, mongoUri: string, mongoDb: string, no
   try {
     return await withClientDb(mongoUri, mongoDb, async (db) => {
       const subs = await filterSupportSubscriptions(db, await db.collection<SubscriptionDoc>('pushSubscriptions')
-        .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1, userId: 1, supportDeviceId: 1 } }).toArray())
+        .find({}, { projection: SUB_FIELDS }).toArray())
       if (subs.length === 0) {
         await saveStatus(clientId, now, { subscriptions: 0, error: null })
         return 0
@@ -162,13 +182,18 @@ async function checkClient(client: Client, mongoUri: string, mongoDb: string, no
       const prev = await pushStates().findOne({ _id: clientId })
       const { messages, next } = plan(prev, snap, now.getTime(), quiet)
       await pushStates().replaceOne({ _id: clientId }, { ...next, updatedAt: now }, { upsert: true })
-      if (messages.length === 0) {
+      const summaries = await sendSummaries(db, client, subs, snap.aliveAt, now)
+      if (messages.length === 0 && summaries.sent + summaries.failed === 0) {
         await saveStatus(clientId, now, { subscriptions: subs.length, error: null })
         return 0
       }
-      const r = await deliver(db, subs, messages, origin(client))
+      // A quien le acaba de llegar el resumen porque el equipo se apagó no le hace falta «la app no responde»
+      const r = await deliver(db, subs, messages, origin(client), (sub, m) => m.kind === 'appDown' && summaries.shutdown.has(sub.endpoint))
+      r.sent += summaries.sent
+      r.failed += summaries.failed
+      r.lastError ??= summaries.lastError
       await saveStatus(clientId, now, { subscriptions: subs.length - r.gone, error: r.lastError, sent: r.sent, failed: r.failed })
-      console.log(`[push] ${clientId}: ${messages.map((m) => m.kind).join(', ')} → ${r.sent} enviada(s), ${r.failed} fallida(s)` +
+      console.log(`[push] ${clientId}: ${[...messages.map((m) => m.kind), ...(summaries.sent + summaries.failed ? ['dailySummary'] : [])].join(', ')} → ${r.sent} enviada(s), ${r.failed} fallida(s)` +
         (r.gone ? `, ${r.gone} suscripción(es) vencida(s) borrada(s)` : ''))
       return r.sent
     })
@@ -204,7 +229,7 @@ const joinParts = (...parts: (string | undefined | null)[]) => parts.map((p) => 
 
 /** Lo que hay ahora en la base del negocio. */
 async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
-  const [products, low, payables, receivables, beat] = await Promise.all([
+  const [products, low, payables, receivables, beats] = await Promise.all([
     db.collection('products').find({ stock: { $lte: 0 } }, { projection: { _id: 0, className: 1, id_local: 1, description: 1 } })
       .limit(MAX_ITEMS).toArray(),
     // En el mínimo o por debajo, con mínimo configurado y aún con existencia (agotado = outOfStock)
@@ -231,9 +256,12 @@ async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
       { $project: { _id: 0, id_local: 1, 'account.name': 1, debtUsd: 1 } },
       { $limit: MAX_ITEMS },
     ]).toArray(),
-    db.collection<{ _id: string; lastSeenAt?: Date }>('heartbeats').findOne({ _id: 'desktopCommandProcessor' }),
+    db.collection<{ _id: string; lastSeenAt?: Date; lastSyncAt?: Date }>('heartbeats')
+      .find({ _id: { $in: ['desktopCommandProcessor', 'syncService'] } }, { projection: { lastSeenAt: 1, lastSyncAt: 1 } }).toArray(),
   ])
-  const seen = beat?.lastSeenAt ? new Date(beat.lastSeenAt).getTime() : null
+  const at = (v: Date | undefined) => (v ? new Date(v).getTime() : null)
+  const seen = at(beats.find((b) => b._id === 'desktopCommandProcessor')?.lastSeenAt)
+  const synced = at(beats.find((b) => b._id === 'syncService')?.lastSyncAt)
   return {
     outOfStock: products.map((p) => ({ key: `${p.className ?? ''}:${p.id_local}`, label: String(p.description ?? `Producto ${p.id_local}`) })),
     lowStock: low.map((p) => ({
@@ -249,7 +277,82 @@ async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
       label: joinParts(r.account?.name, money(r.debtUsd)) || `Cuenta #${r.id_local}`,
     })),
     appDown: seen === null ? null : now.getTime() - seen > APP_DOWN_MS,
+    aliveAt: seen === null && synced === null ? null : Math.max(seen ?? 0, synced ?? 0),
   }
+}
+
+/**
+ * ¿Le toca ahora el resumen del día a este dispositivo? Una vez por día. `false` si no lo activó.
+ * 'shutdown': el equipo dio señales hoy y dejó de darlas (15 min desde las 17:00, 45 min antes), o ya son las 21:00.
+ */
+export function summaryDue(
+  sub: Pick<SubscriptionDoc, 'isAdmin' | 'kinds' | 'summaryAt' | 'summaryDay'>, aliveAt: number | null, now: Date,
+): false | 'hour' | 'shutdown' {
+  const { hour, day } = localClock(now)
+  if (!wants(sub, 'dailySummary') || sub.summaryDay === day) return false
+  if (typeof sub.summaryAt === 'number') return hour >= sub.summaryAt ? 'hour' : false
+  if (hour >= SHUTDOWN_FROM && aliveAt !== null && localClock(new Date(aliveAt)).day === day
+    && now.getTime() - aliveAt > (hour >= EVENING_FROM ? APP_DOWN_MS : EARLY_SHUTDOWN_MS)) return 'shutdown'
+  return hour >= SHUTDOWN_LIMIT ? 'hour' : false
+}
+
+/** Texto del resumen, o null si ese día no hubo movimiento (negocio cerrado). */
+async function summaryMessage(db: Db, day: string): Promise<PushMessage | null> {
+  type Totals = { count: number; usd: number }
+  const totals = (collection: string, field: string) => db.collection(collection).aggregate<Totals>([
+    { $match: { day } }, { $group: { _id: null, count: { $sum: 1 }, usd: { $sum: `$${field}` } } },
+  ]).toArray().then((r) => r[0] ?? { count: 0, usd: 0 })
+  // Lo vendido hoy, de contado y a crédito, para saber qué se agotó hoy (y no todo lo que ya estaba agotado)
+  const soldToday = (collection: string) => db.collection(collection)
+    .find({ day }, { projection: { _id: 0, 'items.productId': 1, 'items.className': 1 } }).limit(MAX_ITEMS).toArray()
+  const [sales, payments, credits, orders, sold, lent] = await Promise.all([
+    totals('sales', 'totalUsd'), totals('receivablePayments', 'usd'), totals('receivables', 'totalUsd'),
+    db.collection('catalogOrders').countDocuments({ status: 'new' }),
+    soldToday('sales'), soldToday('receivables'),
+  ])
+  if (sales.count + payments.count + credits.count === 0) return null
+  const keys = new Set([...sold, ...lent].flatMap((s) => (s.items ?? []) as { productId?: number; className?: string }[])
+    .filter((i) => i.productId).map((i) => `${i.className ?? 'Producto'}:${i.productId}`))
+  const ids = [...new Set([...keys].map((k) => Number(k.split(':')[1])))]
+  const out = (await db.collection('products').find(
+    { id_local: { $in: ids }, stock: { $lte: 0 } }, { projection: { _id: 0, className: 1, id_local: 1, description: 1 } },
+  ).toArray()).filter((p) => keys.has(`${p.className ?? 'Producto'}:${p.id_local}`))
+  return {
+    kind: 'dailySummary', level: 'info', tag: 'daily-summary', url: '/ventas',
+    title: `Resumen de hoy · ${money(sales.usd)}`,
+    body: [
+      joinParts(
+        sales.count ? plural(sales.count, '1 venta', 'ventas') : 'Sin ventas',
+        credits.count ? `${plural(credits.count, '1 crédito', 'créditos')} (${money(credits.usd)})` : null,
+        payments.count ? `${plural(payments.count, '1 abono', 'abonos')} (${money(payments.usd)})` : null,
+      ),
+      out.length ? `Se agotó: ${summary(out.map((p) => ({ key: '', label: String(p.description ?? 'Producto') })), 2)}` : '',
+      orders ? `${plural(orders, '1 pedido', 'pedidos')} sin atender` : '',
+    ].filter(Boolean).join('\n'),
+  }
+}
+
+/** Envía el resumen del día a los dispositivos a los que les toca. `shutdown`: los que lo recibieron porque el equipo se apagó. */
+async function sendSummaries(db: Db, client: Client, subs: SubscriptionDoc[], aliveAt: number | null, now: Date) {
+  const result = { sent: 0, failed: 0, lastError: null as string | null, shutdown: new Set<string>() }
+  const due = subs.map((sub) => ({ sub, why: summaryDue(sub, aliveAt, now) })).filter((d) => d.why)
+  if (due.length === 0) return result
+  const { day } = localClock(now)
+  const message = await summaryMessage(db, day)
+  if (!message) return result
+  const collection = db.collection('pushSubscriptions')
+  for (const { sub, why } of due) {
+    // Se anota antes de enviar: si algo falla en medio, mejor un resumen menos que uno repetido cada 10 minutos
+    await collection.updateOne({ endpoint: sub.endpoint }, { $set: { summaryDay: day } })
+    const r = await deliver(db, [sub], [message], origin(client))
+    result.sent += r.sent
+    result.failed += r.failed
+    result.lastError ??= r.lastError
+    if (r.sent && why === 'shutdown') result.shutdown.add(sub.endpoint)
+    // Falla pasajera del servicio de avisos: se vuelve a intentar en la próxima revisión del mismo día
+    if (r.failed) await collection.updateOne({ endpoint: sub.endpoint }, { $unset: { summaryDay: '' } })
+  }
+  return result
 }
 
 /** Claves nuevas respecto a lo ya avisado y el estado siguiente (lo visto ahora + lo que se olvida a las 24 h). */
@@ -340,9 +443,9 @@ export function plan(
   return { messages, next: { outOfStock: out.next, lowStock: low.next, payables: pay.next, receivables: rec.next, appDown } }
 }
 
-function wants(sub: SubscriptionDoc, kind: PushKind): boolean {
-  // Un tipo agregado después de que el dispositivo se suscribió (no está guardado) cuenta como encendido
-  return (sub.kinds?.[kind] ?? true) === true && (!ADMIN_ONLY[kind] || sub.isAdmin === true)
+function wants(sub: Pick<SubscriptionDoc, 'kinds' | 'isAdmin'>, kind: PushKind): boolean {
+  // Un tipo agregado después de que el dispositivo se suscribió (no está guardado) cuenta como encendido, salvo OPT_IN
+  return (sub.kinds?.[kind] ?? !OPT_IN.has(kind)) === true && (!ADMIN_ONLY[kind] || sub.isAdmin === true)
 }
 
 function sendOptions(m: PushMessage): SendOptions {
@@ -366,7 +469,8 @@ function origin(client: Client): { clientId: string; business: string } {
 }
 
 /** Envía los mensajes a los dispositivos que los eligieron y borra las suscripciones vencidas. */
-async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[], from: { clientId: string; business: string }) {
+async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[], from: { clientId: string; business: string },
+  skip: (sub: SubscriptionDoc, m: PushMessage) => boolean = () => false) {
   if (!vapid) throw new Error('Push desactivado')
   let sent = 0
   let failed = 0
@@ -374,7 +478,7 @@ async function deliver(db: Db, subs: SubscriptionDoc[], messages: PushMessage[],
   const gone = new Set<string>()
   for (const sub of subs) {
     for (const m of messages) {
-      if (m.kind !== 'test' && !wants(sub, m.kind)) continue
+      if (m.kind !== 'test' && (!wants(sub, m.kind) || skip(sub, m))) continue
       if (gone.has(sub.endpoint)) break
       const r = await sendPush(sub, { title: m.title, body: m.body, url: m.url, tag: m.tag, level: m.level, ...from }, vapid.keys, vapid.key, sendOptions(m))
       if (r.ok) {
@@ -397,7 +501,7 @@ export async function sendCatalogOrderPush(client: Client, db: Db, o: {
 }): Promise<void> {
   if (!vapid) return
   const subs = await filterSupportSubscriptions(db, await db.collection<SubscriptionDoc>('pushSubscriptions')
-    .find({}, { projection: { _id: 0, endpoint: 1, keys: 1, isAdmin: 1, kinds: 1, userId: 1, supportDeviceId: 1 } }).toArray())
+    .find({}, { projection: SUB_FIELDS }).toArray())
   if (!subs.length) return
   const body = joinParts(o.buyer, plural(o.items, '1 producto', 'productos'), o.note ? `«${o.note.slice(0, 80)}»` : null)
   await deliver(db, subs, [{

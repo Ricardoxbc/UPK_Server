@@ -246,6 +246,12 @@ iguales a `UPK_Web/src/lib/pushKinds.ts`; lowStock/payables/receivables/appDown 
 la suscripción (agregado después) cuenta como encendido, y uno que falta en `pushStates` se inicializa sin avisar. 404/410 → se borra la
 suscripción. Resumen en `clients.pushStatus`. Prueba: `POST /api/web/push/test {clientId, endpoint}` (token web),
 que usa el botón *Enviar prueba* de UPK Web (`/api/push/test`).
+`dailySummary` (resumen del día, solo admins, hay que activarlo: `OPT_IN`, si falta en la suscripción está apagado): no pasa por
+`plan` ni por el silencio nocturno. `summaryDue` decide por dispositivo según `pushSubscriptions.summaryAt` (número = esa hora;
+«shutdown» = última señal del equipo —el mayor entre `desktopCommandProcessor.lastSeenAt` y `syncService.lastSyncAt`— de hoy y con
+más de 15 min desde las 17:00, o 45 min entre las 13:00 y las 17:00; si a las 21:00 sigue encendido, a esa hora). Una vez por día
+(`summaryDay`, se anota antes de enviar y se quita si falla). A quien le llega por el apagado no se le envía `appDown`. Un día sin
+ventas, créditos ni abonos no se envía.
 
 ## Fotos de productos
 `IMAGES_BASE_URL` (opcional; dirección del Worker `upk-images` de Cloudflare R2, = `R2_PUBLIC_BASE_URL` de UPK Web) se
