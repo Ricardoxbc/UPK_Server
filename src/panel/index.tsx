@@ -6,6 +6,7 @@ import {
 import { clientIp } from '../routes/public.js'
 import { Layout, PANEL_SCRIPT, STYLESHEET } from './layout.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
+import { homePage } from './homePage.js'
 import { versionsPages } from './versionsPages.js'
 import { clientsPages } from './clientsPages.js'
 import { ownersPages } from './ownersPages.js'
@@ -40,12 +41,12 @@ function recordFailure(ip: string): void {
 panel.get('/login', (c) =>
   c.html(
     <Layout title="Ingresar" error={query(c, 'error')}>
-      <div class="box" style="max-width:360px;margin:60px auto">
-        <h1>UPK Server</h1>
-        <form method="post" action="/panel/login" class="grid" style="grid-template-columns:90px 1fr">
-          <label>Usuario</label><input name="username" autocomplete="username" required autofocus />
-          <label>Clave</label><input name="password" type="password" autocomplete="current-password" required />
-          <span></span><button class="primary">Ingresar</button>
+      <div class="box" style="padding:26px">
+        <div class="who" style="margin-bottom:18px"><span class="avatar big">UPK</span><div><h1>UPK Server</h1><small>Panel de administración</small></div></div>
+        <form method="post" action="/panel/login" class="stack">
+          <div class="field"><label for="username">Usuario</label><input id="username" name="username" autocomplete="username" required autofocus /></div>
+          <div class="field"><label for="password">Clave</label><input id="password" name="password" type="password" autocomplete="current-password" required /></div>
+          <button class="primary">Ingresar</button>
         </form>
       </div>
     </Layout>,
@@ -70,16 +71,16 @@ panel.post('/login', async (c) => {
   attempts.delete(ip)
   await startSession(c, admin.username)
   await audit(admin.username, 'session.login', ip)
-  return c.redirect('/panel/versions')
+  return c.redirect('/panel/home')
 })
 
 panel.get('/login/code', async (c) => {
   if (!(await secondStepAdmin(c))) return c.redirect('/panel/login')
   return c.html(
     <Layout title="Verificación" error={query(c, 'error')}>
-      <div class="box" style="max-width:360px;margin:60px auto">
+      <div class="box" style="padding:26px">
         <h1>Verificación en dos pasos</h1>
-        <p class="muted">Escriba el código de 6 dígitos de su aplicación de autenticación, o uno de sus códigos de recuperación.</p>
+        <p class="muted" style="margin-top:8px">Escriba el código de 6 dígitos de su aplicación de autenticación, o uno de sus códigos de recuperación.</p>
         <form method="post" action="/panel/login/code" class="actions">
           <input name="code" required autofocus autocomplete="one-time-code" maxlength={20} size={16} placeholder="123456" />
           <button class="primary">Continuar</button>
@@ -111,7 +112,7 @@ panel.post('/login/code', async (c) => {
   await audit(admin.username, 'session.login', used === 'recovery' ? `${ip} (código de recuperación)` : ip)
   return used === 'recovery'
     ? redirectWith(c, '/panel/account', 'ok', 'Entró con un código de recuperación; ese ya no vale. Revise cuántos le quedan.')
-    : c.redirect('/panel/versions')
+    : c.redirect('/panel/home')
 })
 
 panel.post('/logout', (c) => {
@@ -121,7 +122,8 @@ panel.post('/logout', (c) => {
 
 // ---------- Todo lo demás exige sesión ----------
 panel.use('*', requireSession)
-panel.get('/', (c) => c.redirect('/panel/versions'))
+panel.get('/', (c) => c.redirect('/panel/home'))
+panel.route('/', homePage)
 panel.route('/versions', versionsPages)
 panel.route('/clients', clientsPages)
 panel.route('/owners', ownersPages)

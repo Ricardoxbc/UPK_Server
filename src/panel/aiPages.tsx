@@ -1,11 +1,14 @@
 import { Hono, type Context } from 'hono'
+import { config } from '../lib/config.js'
 import { audit, clients, type Client } from '../lib/db.js'
 import {
   AI_FEATURES, aiMonthly, aiUsage, clientAiProblem, currentMonth, expireReservations, FEATURE_INFO, featureProblem, getAiSettings,
-  overageByMonth, parseFeature, previousMonth, saveAiSettings, serialCreditsOf, SUGGESTED_FEATURES,
+  overageByMonth, parseFeature, saveAiSettings, serialCreditsOf, SUGGESTED_FEATURES,
   type AiFeature, type AiFeatureSettings, type AiMonthly, type AiSettings, type ClientAiSettings,
 } from '../lib/ai.js'
-import { Layout, formatDate } from './layout.js'
+import { ClientHeader, aiHref, clientHref, clientLabel } from './clientHeader.js'
+import { Layout } from './layout.js'
+import { Ago, Avatar, BarList, Columns, FilterBar, Help, Meter, PageHead, Stat, State, TabPanel, Tabs, formatUsd as usd } from './ui.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
 
 /**
@@ -14,8 +17,11 @@ import { query, redirectWith, type PanelEnv } from './helpers.js'
  */
 export const aiPages = new Hono<PanelEnv>()
 
-const usd = (n: number) => `$${n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: n < 1 ? 4 : 2 })}`
 const int = (n: number) => n.toLocaleString('es-VE')
+
+const MONTH_NAME = new Intl.DateTimeFormat('es-VE', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+/** «AAAA-MM» → «diciembre de 2026». */
+const monthName = (month: string) => MONTH_NAME.format(new Date(`${month}-15T00:00:00Z`))
 
 type Form = Record<string, string | File | (string | File)[]>
 const one = (f: Form, k: string) => {
@@ -81,13 +87,13 @@ function readClientAi(f: Form, username: string): ClientAiSettings | string {
 }
 
 function aiSummary(ai?: ClientAiSettings) {
-  if (!ai) return <span class="muted">sin configurar</span>
-  if (!ai.enabled) return <span class="tag">desactivada</span>
+  if (!ai) return <State tone="off">sin configurar</State>
+  if (!ai.enabled) return <State tone="off">desactivada</State>
   return (
     <>
-      <span class="tag ok">activa</span> {int(ai.monthlyCredits)} créditos/mes
-      {ai.overageAllowed ? <span class="muted"> · excedente hasta {int(ai.overageMaxCredits)}</span> : <span class="muted"> · sin excedente</span>}
-      <div class="muted" style="font-size:12px">{ai.features.map((f) => FEATURE_INFO[f].label).join(', ')}</div>
+      <State tone="ok">{int(ai.monthlyCredits)} créditos al mes</State>
+      <span class="sub" title={ai.features.map((f) => FEATURE_INFO[f].label).join(', ')}>{ai.features.length} de {AI_FEATURES.length} funciones · {
+        ai.overageAllowed ? `excedente hasta ${int(ai.overageMaxCredits)}` : 'sin excedente'}</span>
     </>
   )
 }
@@ -112,22 +118,25 @@ aiPages.get('/', async (c) => {
     ? Object.fromEntries(AI_FEATURES.map((f) => [f, settings.features[f] ?? { ...SUGGESTED_FEATURES[f], enabled: false }])) as Record<AiFeature, AiFeatureSettings>
     : SUGGESTED_FEATURES
   const creditPrice = settings?.creditPriceUsd ?? 0
-  const used = list.filter((cl) => byClient.has(cl.clientId) || cl.ai)
+  // Quien más créditos usó este mes, primero
+  const credits = (cl: { clientId: string }) => byClient.get(cl.clientId)?.credits ?? 0
+  const used = list.filter((cl) => byClient.has(cl.clientId) || cl.ai).sort((a, b) => credits(b) - credits(a))
+  const spent = global?.costUsd ?? 0
+  const budget = settings?.monthlyBudgetUsd ?? 0
 
   return c.html(
     <Layout title="IA" username={c.get('username')} active="/panel/ai" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Funciones de IA</h1>
-      <p class="muted">
-        UPK Web llama a Replicate (imágenes) y OpenRouter (textos) con sus propias claves (<code>REPLICATE_API_TOKEN</code>,{' '}
-        <code>OPENROUTER_API_KEY</code> en Vercel): los clientes nunca las ven y las imágenes no pasan por este servidor. Aquí se
-        decide quién puede usar qué, cuántos créditos cuesta cada uso y el tope de gasto. Sin configuración, nadie tiene IA.
-      </p>
+      <PageHead title="Funciones de IA" sub={`Quién puede usar qué, cuánto lleva usado en ${monthName(month)} y el tope de gasto.`}>
+        {settings?.enabled ? <State tone="ok">IA encendida</State> : <State tone="err">IA apagada para todos</State>}
+      </PageHead>
 
       <div class="stats">
-        <div class="stat"><b>{usd(global?.costUsd ?? 0)}</b><span>Gasto del mes ({month}){settings ? ` de ${usd(settings.monthlyBudgetUsd)}` : ''}</span></div>
-        <div class="stat"><b>{int(global?.calls ?? 0)}</b><span>Usos del mes{global?.failed ? ` · ${int(global.failed)} fallidos` : ''}</span></div>
-        <div class="stat"><b>{int(global?.credits ?? 0)}</b><span>Créditos usados</span></div>
-        <div class="stat"><b>{int(globalOverage)}</b><span>Créditos de excedente ({usd(globalOverage * creditPrice)} por cobrar)</span></div>
+        <Stat icon="sparkles" label="Gasto del mes" value={usd(spent)}
+          meter={budget > 0 ? { value: spent, max: budget, tone: spent >= budget ? 'err' : spent >= budget * 0.8 ? 'warn' : undefined } : undefined}
+          hint={settings ? `${budget > 0 ? Math.round((spent / budget) * 100) : 0} % del tope de ${usd(budget)}` : 'Sin tope configurado'} />
+        <Stat icon="report" label="Usos del mes" value={int(global?.calls ?? 0)} hint={global?.failed ? `${int(global.failed)} fallidos` : 'Ninguno fallido'} />
+        <Stat icon="check" label="Créditos usados" value={int(global?.credits ?? 0)} hint={`${used.length} cliente(s) con IA`} />
+        <Stat icon="plus" label="Excedente por cobrar" value={usd(globalOverage * creditPrice)} hint={`${int(globalOverage)} créditos extra`} />
       </div>
       {settings && global && global.costUsd >= settings.monthlyBudgetUsd * 0.8 && (
         <div class={`msg ${global.costUsd >= settings.monthlyBudgetUsd ? 'err' : 'warn'}`}>
@@ -137,32 +146,42 @@ aiPages.get('/', async (c) => {
         </div>
       )}
 
-      <h2>Uso por cliente ({month})</h2>
-      <table>
-        <thead><tr><th>Cliente</th><th>Configuración</th><th class="num">Créditos usados</th><th class="num">Excedente</th><th class="num">Por cobrar</th><th class="num">Gasto real</th><th class="num">Usos</th><th></th></tr></thead>
+      <Tabs items={[['uso', 'Uso por cliente', used.length], ['meses', 'Últimos meses'], ['asignar', 'Asignar a clientes'], ['ajustes', 'Ajustes globales']]} />
+
+      <TabPanel id="uso" first>
+      <FilterBar table="#ai-clients" placeholder="Buscar cliente" />
+      <table id="ai-clients" class="stack">
+        <thead><tr><th>Cliente</th><th>Configuración</th><th>Créditos usados</th><th class="num">Por cobrar</th><th class="num">Gasto real</th><th class="num">Usos</th></tr></thead>
         <tbody>
-          {used.length === 0 && <tr><td colspan={8} class="muted">Ningún cliente tiene IA configurada.</td></tr>}
+          {used.length === 0 && <tr data-static><td colspan={6} class="empty">Ningún cliente tiene IA configurada.</td></tr>}
           {used.map((cl) => {
             const m = byClient.get(cl.clientId)
+            const max = cl.ai?.monthlyCredits ?? 0
             return (
-              <tr>
-                <td><b>{cl.clientId}</b><div class="muted" style="font-size:12px">{cl.name}{!cl.active && ' · inactivo'}{cl.webAccess !== true && ' · sin acceso web'}</div></td>
+              <tr data-href={aiHref(cl.clientId)}>
+                <td><div class="who"><Avatar name={clientLabel(cl)} /><div><a class="name" href={aiHref(cl.clientId)}>{clientLabel(cl)}</a>
+                  <small>{cl.clientId}{!cl.active && ' · inactivo'}{cl.webAccess !== true && ' · sin acceso web'}</small></div></div></td>
                 <td>{aiSummary(cl.ai)}</td>
-                <td class="num">{int(m?.credits ?? 0)}{cl.ai ? ` / ${int(cl.ai.monthlyCredits)}` : ''}</td>
-                <td class="num">{int(m?.overageCredits ?? 0)}</td>
-                <td class="num">{usd((m?.overageCredits ?? 0) * creditPrice)}</td>
+                <td><div class="metercell"><span>{int(m?.credits ?? 0)}{cl.ai ? <span class="muted"> de {int(max)}</span> : ''}</span>
+                  {cl.ai && <Meter value={m?.credits ?? 0} max={max} tone={(m?.credits ?? 0) > max ? 'err' : (m?.credits ?? 0) >= max * 0.8 ? 'warn' : undefined}
+                    label={`${int(m?.credits ?? 0)} de ${int(max)} créditos`} />}</div></td>
+                <td class="num">{m?.overageCredits ? <><b>{usd(m.overageCredits * creditPrice)}</b><span class="sub">{int(m.overageCredits)} extra</span></> : <span class="muted">—</span>}</td>
                 <td class="num">{usd(m?.costUsd ?? 0)}</td>
-                <td class="num">{int(m?.calls ?? 0)}{m?.failed ? <span class="muted"> ({m.failed} fallidos)</span> : ''}</td>
-                <td><a href={`/panel/ai/clients/${encodeURIComponent(cl.clientId)}`}>Configurar</a></td>
+                <td class="num">{int(m?.calls ?? 0)}{m?.failed ? <span class="sub">{m.failed} fallidos</span> : ''}</td>
               </tr>
             )
           })}
         </tbody>
       </table>
+      <Help><p>UPK Web llama a Replicate (imágenes) y OpenRouter (textos) con sus propias claves (<code>REPLICATE_API_TOKEN</code>,{' '}
+        <code>OPENROUTER_API_KEY</code> en Vercel): los clientes nunca las ven y las imágenes no pasan por este servidor. Aquí se
+        decide quién puede usar qué, cuántos créditos cuesta cada uso y el tope de gasto. Sin configuración, nadie tiene IA.</p></Help>
+      </TabPanel>
 
+      <TabPanel id="asignar">
       <h2>Asignar configuración a varios clientes</h2>
       <p class="muted">Reemplaza la configuración de IA de los clientes marcados (el uso del mes se conserva). Se pide confirmación con la lista exacta.</p>
-      <form method="post" action="/panel/ai/assign" class="grid" data-confirm-assign>
+      <form method="post" action="/panel/ai/assign" class="grid box" data-confirm-assign>
         <ClientAiFields settings={settings} />
         <label>Clientes</label>
         <div class="picker">
@@ -183,9 +202,12 @@ aiPages.get('/', async (c) => {
         <span></span><div><button class="primary">Asignar a los marcados</button></div>
       </form>
 
+      </TabPanel>
+
+      <TabPanel id="ajustes">
       <h2>Ajustes globales</h2>
       {!settings && <div class="msg warn">Aún no hay ajustes guardados: el formulario trae valores sugeridos. Revise los precios en la página de cada modelo antes de guardar.</div>}
-      <form method="post" action="/panel/ai/settings" class="grid">
+      <form method="post" action="/panel/ai/settings" class="grid box">
         <label>IA activada</label>
         <div><input type="checkbox" name="enabled" value="1" checked={settings?.enabled} /> <span class="muted">Interruptor general: sin marcar, nadie usa IA.</span></div>
         <label>Tope de gasto / mes</label>
@@ -201,16 +223,23 @@ aiPages.get('/', async (c) => {
         <span></span><div><button class="primary">Guardar ajustes</button></div>
       </form>
 
-      <h2>Últimos meses</h2>
+      </TabPanel>
+
+      <TabPanel id="meses">
+      {history.length > 1 && (
+        <div class="box"><h3>Gasto real por mes</h3>
+          <BarList items={history.map((m) => ({ label: monthName(m.month), value: m.costUsd, text: usd(m.costUsd) }))} /></div>
+      )}
       <table>
         <thead><tr><th>Mes</th><th class="num">Usos</th><th class="num">Créditos</th><th class="num">Excedente</th><th class="num">Gasto real</th></tr></thead>
         <tbody>
-          {history.length === 0 && <tr><td colspan={5} class="muted">Sin uso todavía.</td></tr>}
+          {history.length === 0 && <tr><td colspan={5} class="empty">Sin uso todavía.</td></tr>}
           {history.map((m) => (
-            <tr><td>{m.month}</td><td class="num">{int(m.calls)}</td><td class="num">{int(m.credits)}</td><td class="num">{int(overage.get(m.month) ?? 0)}</td><td class="num">{usd(m.costUsd)}</td></tr>
+            <tr><td>{monthName(m.month)}</td><td class="num">{int(m.calls)}</td><td class="num">{int(m.credits)}</td><td class="num">{int(overage.get(m.month) ?? 0)}</td><td class="num">{usd(m.costUsd)}</td></tr>
           ))}
         </tbody>
       </table>
+      </TabPanel>
     </Layout>,
   )
 })
@@ -300,32 +329,56 @@ aiPages.post('/assign', async (c) => {
 async function clientPage(c: Context<PanelEnv>, client: Client) {
   const settings = await getAiSettings()
   const month = currentMonth()
-  const months = [month, previousMonth(month), previousMonth(previousMonth(month))]
   const [history, recent] = await Promise.all([
     aiMonthly().find({ clientId: client.clientId }).sort({ month: -1 }).limit(12).toArray(),
     aiUsage().find({ clientId: client.clientId }).sort({ createdAt: -1 }).limit(50).toArray(),
   ])
   const current = history.find((m) => m.month === month) as AiMonthly | undefined
   const price = settings?.creditPriceUsd ?? 0
+  const credits = current?.credits ?? 0
+  const plan = client.ai?.monthlyCredits ?? 0
+  // Todos los días del mes hasta hoy (o hasta el último con uso)
+  const lastDay = Math.max(1, Number(new Intl.DateTimeFormat('en', { timeZone: config.push.timeZone, day: 'numeric' }).format(new Date())), ...Object.keys(current?.days ?? {}).map(Number))
+  const shortMonth = monthName(month).split(' ')[0]
+  const days = Array.from({ length: lastDay }, (_, i) => {
+    const n = current?.days?.[String(i + 1).padStart(2, '0')] ?? 0
+    return { label: `${i + 1} de ${shortMonth}`, value: n, text: int(n) }
+  })
+  const byFeature = Object.entries(current?.byFeature ?? {})
+    .map(([k, v]) => ({ label: FEATURE_INFO[k as AiFeature]?.label ?? k, value: v!.credits, title: `${int(v!.calls)} usos` }))
+    .sort((x, y) => y.value - x.value)
   const STATUS: Record<string, string> = { reserved: 'en curso', succeeded: 'correcto', failed: 'fallido', expired: 'sin confirmar' }
   return c.html(
-    <Layout title={`IA · ${client.clientId}`} username={c.get('username')} active="/panel/ai" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <p><a href="/panel/ai">← Funciones de IA</a></p>
-      <h1>IA de {client.clientId} <span class="muted" style="font-weight:400">{client.name}</span></h1>
+    <Layout title={`IA · ${clientLabel(client)}`} username={c.get('username')} active="/panel/clients" ok={query(c, 'ok')} error={query(c, 'error')}>
+      <ClientHeader cl={client} tab="ai" />
       {(!client.active || client.webAccess !== true) && (
-        <div class="msg warn">El cliente {!client.active ? 'está inactivo' : 'no tiene acceso web'}: no puede usar IA aunque esté configurada.</div>
+        <div class="msg warn">El cliente {!client.active ? 'está inactivo' : 'no tiene acceso web'}: no puede usar IA aunque esté configurada. <a href={clientHref(client.clientId)}>Ver su resumen</a></div>
       )}
       {!settings?.enabled && <div class="msg warn">La IA está apagada en los ajustes globales.</div>}
       <div class="stats">
-        <div class="stat"><b>{int(current?.credits ?? 0)}{client.ai ? ` / ${int(client.ai.monthlyCredits)}` : ''}</b><span>Créditos usados ({month})</span></div>
-        <div class="stat"><b>{int(current?.overageCredits ?? 0)}</b><span>Excedente ({usd((current?.overageCredits ?? 0) * price)} por cobrar)</span></div>
-        <div class="stat"><b>{usd(current?.costUsd ?? 0)}</b><span>Gasto real del mes</span></div>
-        <div class="stat"><b>{int(current?.calls ?? 0)}</b><span>Usos{current?.failed ? ` · ${current.failed} fallidos` : ''}</span></div>
+        <Stat icon="sparkles" label="Créditos del mes" value={<>{int(credits)}{plan > 0 && <small> de {int(plan)}</small>}</>}
+          meter={plan > 0 ? { value: credits, max: plan, tone: credits > plan ? 'err' : credits >= plan * 0.8 ? 'warn' : undefined } : undefined} hint={monthName(month)} />
+        <Stat icon="plus" label="Excedente por cobrar" value={usd((current?.overageCredits ?? 0) * price)} hint={`${int(current?.overageCredits ?? 0)} créditos extra`} />
+        <Stat icon="package" label="Gasto real del mes" value={usd(current?.costUsd ?? 0)} />
+        <Stat icon="report" label="Usos del mes" value={int(current?.calls ?? 0)} hint={current?.failed ? `${current.failed} fallidos` : 'Ninguno fallido'} />
       </div>
+      <Tabs items={[['uso', 'Uso'], ['configuracion', 'Configuración'], ['meses', 'Por mes', history.length], ['ultimos', 'Últimos usos', recent.length]]} />
 
+      <TabPanel id="uso" first>
+        {credits === 0 ? <p class="muted">{client.ai ? 'Sin uso este mes.' : <>Este cliente no tiene IA configurada. Actívela en <a href="#configuracion">Configuración</a>.</>}</p> : (
+          <div class="cols">
+            <div class="box"><h3>Créditos por día</h3>
+              <Columns items={days} from={days[0].label} to={days[days.length - 1].label} /></div>
+            <div class="box"><h3>Créditos por función</h3>
+              <BarList items={byFeature} /></div>
+          </div>
+        )}
+      </TabPanel>
+
+      <TabPanel id="configuracion">
       <h2>Configuración</h2>
       {!client.ai && <p class="muted">Sin configurar: el cliente no tiene IA. Complete todos los campos (no hay valores por defecto).</p>}
-      <form method="post" action={`/panel/ai/clients/${encodeURIComponent(client.clientId)}`} class="grid">
+      <form method="post" action={`/panel/ai/clients/${encodeURIComponent(client.clientId)}`} class="grid box">
         <ClientAiFields value={client.ai} settings={settings} />
         <span></span><div class="actions">
           <button class="primary">Guardar</button>
@@ -333,14 +386,17 @@ async function clientPage(c: Context<PanelEnv>, client: Client) {
         </div>
       </form>
 
+      </TabPanel>
+
+      <TabPanel id="meses">
       <h2>Por mes</h2>
       <table>
         <thead><tr><th>Mes</th><th class="num">Usos</th><th class="num">Créditos</th><th class="num">Excedente</th><th class="num">Gasto real</th><th>Por función</th></tr></thead>
         <tbody>
-          {history.length === 0 && <tr><td colspan={6} class="muted">Sin uso todavía.</td></tr>}
+          {history.length === 0 && <tr><td colspan={6} class="empty">Sin uso todavía.</td></tr>}
           {history.map((m) => (
             <tr>
-              <td>{m.month}{months[0] === m.month && <span class="tag current">actual</span>}</td>
+              <td>{monthName(m.month)}{month === m.month && <> <span class="tag current">actual</span></>}</td>
               <td class="num">{int(m.calls)}</td><td class="num">{int(m.credits)}</td><td class="num">{int(m.overageCredits)}</td><td class="num">{usd(m.costUsd)}</td>
               <td class="muted" style="font-size:12.5px">{Object.entries(m.byFeature ?? {}).map(([k, v]) =>
                 `${FEATURE_INFO[k as AiFeature]?.label ?? k}: ${v!.calls}`).join(' · ')}</td>
@@ -349,25 +405,28 @@ async function clientPage(c: Context<PanelEnv>, client: Client) {
         </tbody>
       </table>
 
+      </TabPanel>
+
+      <TabPanel id="ultimos">
       <h2>Últimos usos</h2>
-      <table>
-        <thead><tr><th>Fecha</th><th>Función</th><th>Usuario</th><th>Estado</th><th class="num">Créditos</th><th class="num">Costo</th><th>Modelo</th></tr></thead>
+      <table class="stack">
+        <thead><tr><th>Función</th><th>Estado</th><th>Usuario</th><th class="num">Créditos</th><th class="num">Costo</th><th>Fecha</th></tr></thead>
         <tbody>
-          {recent.length === 0 && <tr><td colspan={7} class="muted">Sin usos.</td></tr>}
+          {recent.length === 0 && <tr><td colspan={6} class="empty">Sin usos.</td></tr>}
           {recent.map((u) => (
             <tr>
-              <td>{formatDate(u.createdAt)}</td>
-              <td>{FEATURE_INFO[u.feature]?.label ?? u.feature}</td>
-              <td>{u.userName ?? '—'}</td>
+              <td><b>{FEATURE_INFO[u.feature]?.label ?? u.feature}</b><span class="sub">{u.model}{u.durationMs ? ` · ${(u.durationMs / 1000).toFixed(1)} s` : ''}</span></td>
               <td><span class={`tag ${u.status === 'succeeded' ? 'ok' : u.status === 'failed' ? 'failed' : u.status === 'expired' ? 'expired' : ''}`}>{STATUS[u.status]}</span>
-                {u.error && <div class="muted" style="font-size:12px">{u.error}</div>}</td>
-              <td class="num">{u.status === 'failed' ? <s>{u.credits}</s> : u.credits}{u.overageCredits ? <span class="muted"> ({u.overageCredits} extra)</span> : ''}{u.serials ? <span class="muted"> · con seriales</span> : ''}</td>
-              <td class="num">{usd(u.costUsd)}{u.costEstimated && <span class="muted"> ≈</span>}</td>
-              <td class="muted" style="font-size:12px">{u.model}{u.durationMs ? ` · ${(u.durationMs / 1000).toFixed(1)} s` : ''}</td>
+                {u.error && <span class="sub">{u.error}</span>}</td>
+              <td>{u.userName ?? '—'}</td>
+              <td class="num">{u.status === 'failed' ? <s>{u.credits}</s> : u.credits}{u.overageCredits ? <span class="sub">{u.overageCredits} extra</span> : ''}{u.serials ? <span class="sub">con seriales</span> : ''}</td>
+              <td class="num">{usd(u.costUsd)}{u.costEstimated && <span class="muted" title="Costo estimado"> ≈</span>}</td>
+              <td><Ago d={u.createdAt} /></td>
             </tr>
           ))}
         </tbody>
       </table>
+      </TabPanel>
     </Layout>,
   )
 }

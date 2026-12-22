@@ -5,7 +5,8 @@ import {
   audit, clients, componentPackages, componentReports, owners, SYNC_ENV_KEYS, type Client, type ComponentState,
   type ReportedComponent,
 } from '../lib/db.js'
-import { groupByOwner, ownerHref, syncHref } from './clientsPages.js'
+import { clientHref, ClientHeader, clientLabel, syncHref } from './clientHeader.js'
+import { groupByOwner, ownerHref } from './clientsPages.js'
 import {
   SERVICE_POLL_SECONDS, cleanSyncEnv, registerComponentPackage, SYNC_MODE_LABEL, SYNC_MODES, syncMode, syncSettings, targetPackage,
   type SyncMode,
@@ -17,8 +18,9 @@ import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadE
 import { compareVersions } from '../lib/version.js'
 import { config } from '../lib/config.js'
 import { Layout, formatDate, formatSize } from './layout.js'
-import { HealthTag, SyncHealthBox } from './syncHealthView.js'
-import { readMongoHeartbeat } from '../lib/syncHealth.js'
+import { HealthState, SyncHealthBox } from './syncHealthView.js'
+import { healthLevel, needsAttention, readMongoHeartbeat } from '../lib/syncHealth.js'
+import { Ago, Avatar, Banner, FilterBar, Help, PageHead, Stat, State, TabPanel, Tabs, formatInt, type Tone } from './ui.js'
 import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 /**
@@ -47,9 +49,11 @@ function rejectedAfterBind(s: SyncServiceSettings): boolean {
   return !!s.lastRejected && (!s.boundAt || s.lastRejected.at > s.boundAt)
 }
 
-function StateTag(props: { state: ComponentState | undefined }) {
+const STATE_TONE: Record<ComponentState, Tone> = { running: 'ok', stopped: 'warn', uninstalled: 'off', failed: 'err' }
+
+function ComponentStateText(props: { state: ComponentState | undefined }) {
   if (!props.state) return <span class="muted">sin reporte</span>
-  return <span class={`tag ${props.state}`}>{STATE_LABEL[props.state]}</span>
+  return <State tone={STATE_TONE[props.state]}>{STATE_LABEL[props.state]}</State>
 }
 
 // ---------- Resumen: paquetes y clientes ----------
@@ -62,54 +66,80 @@ componentsPages.get('/', async (c) => {
   const packageNumber = new Map(packages.map((p) => [String(p._id), p.number]))
   const runner = await currentRunner()
   const candidates = await runnerCandidates()
-  const SyncRow = (props: { cl: Client; member?: boolean }) => {
+  const levels = new Map(list.map((cl) => [cl.clientId, healthLevel(syncSettings(cl)).level]))
+  const flags = (cl: Client): string[] => {
+    const s = syncSettings(cl)
+    const level = levels.get(cl.clientId)!
+    return [
+      ...(s.enabled ? ['active'] : ['off']),
+      ...(needsAttention(s) || rejectedAfterBind(s) ? ['problem'] : []),
+      ...(s.enabled && level === 'offline' ? ['offline'] : []),
+      ...(s.enabled && level === 'ok' ? ['ok'] : []),
+    ]
+  }
+  const flagged = (flag: string) => list.filter((cl) => flags(cl).includes(flag)).length
+  const enabled = flagged('active')
+  const SyncRow = (props: { cl: Client; parent?: string }) => {
     const { cl } = props
     const s = syncSettings(cl)
     const wanted = s.packageId ? packageNumber.get(String(s.packageId)) ?? '¿?' : latest
+    const outdated = s.installed && !!s.status && !!wanted && s.status.version !== wanted
     return (
-      <tr class={props.member ? 'member' : undefined}>
-        <td><b>{cl.clientId}</b><div class="muted">{cl.name}</div></td>
-        <td>{s.enabled ? <span>activo <span class="muted">({wanted ?? 'sin paquete'}{s.packageId ? '' : ', la más reciente'})</span></span>
-          : <span class="muted">{s.installed ? 'desactivado (instalado)' : 'desinstalado'}</span>}</td>
-        <td><StateTag state={s.status?.state} /> {s.status?.version}
-          {s.resetId && <span class="tag mandatory">reinicio pendiente</span>}
-          <div class="muted">{s.status ? formatDate(s.status.reportedAt) : ''}</div>
-          {cl.webCommandsStatus && <div class="muted">Órdenes web en segundo plano: <StateTag state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}</div>}</td>
-        <td>{s.installed ? <HealthTag s={s} /> : <span class="muted">—</span>}</td>
+      <tr class={props.parent ? 'member' : undefined} data-parent={props.parent} data-href={syncHref(cl.clientId)} data-flags={flags(cl).join(' ')}>
+        <td><div class="who"><Avatar name={clientLabel(cl)} />
+          <div><a class="name" href={syncHref(cl.clientId)}>{clientLabel(cl)}</a><small>{cl.clientId}</small></div></div></td>
+        <td>{s.enabled || s.installed ? <HealthState s={s} /> : <State tone="off">no instalada</State>}
+          {s.resetId && <span class="sub"><State tone="warn">reconstrucción pendiente</State></span>}</td>
+        <td>{!s.status ? <span class="muted">{s.installed ? 'sin reporte' : '—'}</span>
+          : <>{s.status.version} {s.status.state !== 'running' && <ComponentStateText state={s.status.state} />}
+            <span class="sub">{outdated ? <State tone="warn">falta la {wanted}</State> : s.packageId ? 'versión fijada' : 'la más reciente'}</span></>}</td>
+        <td>{cl.webCommandsStatus ? <><ComponentStateText state={cl.webCommandsStatus.state} /><span class="sub">{cl.webCommandsStatus.version}</span></> : <span class="muted">—</span>}</td>
         <td>{s.boundMachine ?? <span class="muted">—</span>}
-          {rejectedAfterBind(s) && <div><span class="tag mandatory">equipo rechazado</span></div>}
-          {s.lastContact && <div class="muted">{s.lastContact.source === 'service' ? 'servicio' : 'Launcher'}: {formatDate(s.lastContact.at)}</div>}</td>
-        <td><a href={syncHref(cl.clientId)}>Configurar</a></td>
+          {rejectedAfterBind(s) ? <span class="sub"><State tone="warn">otro equipo rechazado</State></span>
+            : s.lastContact && <span class="sub">contacto <Ago d={s.lastContact.at} /></span>}</td>
       </tr>
     )
   }
   return c.html(
     <Layout title="Sincronización" username={c.get('username')} active="/panel/components" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Servicio de sincronización (UPK Sync)</h1>
-      <p class="muted">Al activarlo para un cliente, el Launcher del <b>equipo servidor</b> (modo=servidor) lo instala en PM2
-        al abrir el sistema, lo deja arrancando con Windows y reporta su estado. Al desactivarlo, lo desinstala.
-        El primer Launcher que consulta queda <b>vinculado</b>; ningún otro equipo recibe la configuración.</p>
+      <PageHead title="Sincronización" sub="Copia de la base de cada negocio (MariaDB) a su MongoDB con el servicio UPK Sync." />
+      <div class="stats">
+        <Stat icon="sync" label="Con sincronización activa" value={<>{enabled} <small>de {list.length} clientes</small></>} />
+        <Stat icon="check" label="Sincronizan bien" value={formatInt(flagged('ok'))} meter={{ value: flagged('ok'), max: enabled }}
+          hint={flagged('offline') > 0 ? `${flagged('offline')} sin contacto ahora` : undefined} />
+        <Stat icon="alert" label="Con problemas" value={formatInt(flagged('problem'))} tone={flagged('problem') > 0 ? 'err' : undefined}
+          hint={flagged('problem') > 0 ? 'Fíltrelos en la lista' : 'Ninguno'} />
+        <Stat text icon="package" label="Paquete más reciente" value={latest ?? 'Ninguno'} hint={packages[0] ? <>Subido <Ago d={packages[0].createdAt} /></> : undefined} />
+      </div>
+      <Tabs items={[['clientes', 'Clientes', list.length], ['ordenes', 'Órdenes web'], ['paquetes', 'Paquetes', packages.length]]} />
 
-      <h2>Clientes</h2>
-      <table>
-        <thead><tr><th>Cliente</th><th>Deseado</th><th>Estado reportado</th><th>Sincronización</th><th>Equipo vinculado</th><th></th></tr></thead>
-        <tbody>
-          {rows.length === 0 && <tr><td colspan={6} class="muted">Sin clientes.</td></tr>}
-          {rows.map((r) => r.owner
-            ? (
-              <>
-                <tr class="group">
-                  <td colspan={6}><a href={ownerHref(r.owner._id!)}><b>{r.owner.name}</b></a> <span class="tag">titular</span>{' '}
-                    <span class="muted">{r.members.length === 0 ? 'sin clientes'
-                      : `${r.members.filter((cl) => syncSettings(cl).enabled).length} de ${r.members.length} con sincronización activa`}</span></td>
-                </tr>
-                {r.members.map((cl) => <SyncRow cl={cl} member />)}
-              </>
-            )
-            : <SyncRow cl={r.client!} />)}
-        </tbody>
-      </table>
+      <TabPanel id="clientes" first>
+        <FilterBar table="#sync-clients" placeholder="Buscar cliente o equipo"
+          flags={[['', 'Todos', list.length], ['problem', 'Con problemas', flagged('problem')], ['offline', 'Sin contacto', flagged('offline')], ['active', 'Activos', enabled], ['off', 'Sin sincronizar', flagged('off')]]} />
+        <table id="sync-clients" class="stack">
+          <thead><tr><th>Cliente</th><th>Sincronización</th><th>Servicio</th><th>Órdenes web</th><th>Equipo vinculado</th></tr></thead>
+          <tbody>
+            {rows.length === 0 && <tr data-static><td colspan={5} class="empty">Sin clientes.</td></tr>}
+            {rows.map((r) => r.owner
+              ? (
+                <>
+                  <tr class="group" data-group={String(r.owner._id)} data-open>
+                    <td colspan={5}><a href={ownerHref(r.owner._id!)}><b>{r.owner.name}</b></a>{' '}
+                      <span class="muted">Titular · {r.members.length === 0 ? 'sin clientes'
+                        : `${r.members.filter((cl) => syncSettings(cl).enabled).length} de ${r.members.length} con sincronización activa`}</span></td>
+                  </tr>
+                  {r.members.map((cl) => <SyncRow cl={cl} parent={String(r.owner!._id)} />)}
+                </>
+              )
+              : <SyncRow cl={r.client!} />)}
+          </tbody>
+        </table>
+        <Help><p>Al activarlo para un cliente, el Launcher del <b>equipo servidor</b> (modo=servidor) lo instala en PM2
+          al abrir el sistema, lo deja arrancando con Windows y reporta su estado. Al desactivarlo, lo desinstala.
+          El primer Launcher que consulta queda <b>vinculado</b>; ningún otro equipo recibe la configuración.</p></Help>
+      </TabPanel>
 
+      <TabPanel id="ordenes">
       <h2>Órdenes de UPK Web en segundo plano</h2>
       <p class="muted">Para clientes cuya app <b>no trae</b> el procesador de órdenes web (versiones viejas o personalizadas):
         el Launcher del equipo servidor ejecuta, sin ventanas y en el PM2 de UPK Sync, el app.jar de la versión general elegida
@@ -133,23 +163,26 @@ componentsPages.get('/', async (c) => {
         <span></span><div><button class="primary">Guardar</button></div>
       </form>
 
-      <h2>Paquetes</h2>
+      </TabPanel>
+
+      <TabPanel id="paquetes">
+      <h2>Paquetes de UPK Sync</h2>
       <p class="muted">Se generan con <code>npm run pack</code> en el proyecto del servicio y se publican con
         <code>Firmador publicar-componente</code> (o desde el formulario de abajo con la firma de <code>Firmador firmar</code>).</p>
-      <table>
-        <thead><tr><th>Versión</th><th>Tamaño</th><th>Subido</th><th>Notas</th><th></th></tr></thead>
+      <table class="stack">
+        <thead><tr><th>Versión</th><th>Notas</th><th>Subido</th><th class="num">Tamaño</th><th></th></tr></thead>
         <tbody>
-          {packages.length === 0 && <tr><td colspan={5} class="muted">No hay paquetes.</td></tr>}
+          {packages.length === 0 && <tr><td colspan={5} class="empty">No hay paquetes.</td></tr>}
           {await Promise.all(packages.map(async (p, i) => {
             const status = await fileStatus(p.path, p.size)
             return (
               <tr>
                 <td><b>{p.number}</b> {i === 0 && <span class="tag published">más reciente</span>}
                   {status !== 'ok' && <span class="tag failed">{status === 'missing' ? 'archivo faltante' : 'archivo dañado'}</span>}</td>
-                <td class="num">{formatSize(p.size)}</td>
-                <td>{formatDate(p.createdAt)}<div class="muted">por {p.createdBy}</div></td>
                 <td class="muted">{p.notes.split('\n')[0].slice(0, 80)}</td>
-                <td>
+                <td><Ago d={p.createdAt} /><span class="sub">por {p.createdBy}</span></td>
+                <td class="num">{formatSize(p.size)}</td>
+                <td class="end">
                   <form method="post" action={`/panel/components/packages/${p._id}/delete`} class="inline"
                     onsubmit={`return confirm('¿Eliminar el paquete ${p.number}?')`}>
                     <button class="danger">Eliminar</button>
@@ -171,6 +204,7 @@ componentsPages.get('/', async (c) => {
         <label>Zip</label><input type="file" name="package" accept=".zip" required />
         <span></span><div><button class="primary">Subir</button> <span class="muted">máx. {MAX_JAR_BYTES / 1048576} MB</span></div>
       </form>
+      </TabPanel>
     </Layout>,
   )
 })
@@ -236,20 +270,25 @@ componentsPages.get('/clients/:clientId', async (c) => {
     ? await readMongoHeartbeat(s.env.UPK_MONGODB_URI, s.env.UPK_MONGODB_DB)
     : null
   return c.html(
-    <Layout title={`Sincronización · ${clientId}`} username={c.get('username')} active="/panel/components" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <p class="actions"><a href="/panel/components">← Sincronización</a>
-        {owner && <a href={ownerHref(owner._id!)}>Titular: {owner.name}</a>}
-        <a href="/panel/clients">Clientes</a></p>
-      <h1>{clientId} <span class="muted">{cl.name}</span></h1>
+    <Layout title={`Sincronización · ${clientLabel(cl)}`} username={c.get('username')} active="/panel/clients" ok={query(c, 'ok')} error={query(c, 'error')}>
+      <ClientHeader cl={cl} tab="sync" owner={owner} />
       {!cl.active && <div class="msg err">El cliente está inactivo: su Launcher desinstalará el servicio.</div>}
+      {s.installed && !target && <div class="msg err">No hay paquetes subidos: no se instalará nada.</div>}
+      {s.enabled && !s.env.UPK_MONGODB_URI && <div class="msg err">Falta la URI de MongoDB: el servicio usará la del registro o .env del equipo, si existe.</div>}
+      {rejectedAfterBind(s) && s.lastRejected && <div class="msg err">Otro equipo rechazado: <b>{s.lastRejected.machine}</b>
+        {s.lastRejected.ip ? ` (${s.lastRejected.ip})` : ''} consultó {formatDate(s.lastRejected.at)} con otra clave. Si ese es el
+        equipo servidor (p. ej. se borró <code>launcher.properties</code> o se reinstaló), reinicie el vínculo en
+        {' '}<a href="#mantenimiento">Mantenimiento</a> y vuelva a abrir el sistema allí.</div>}
+      <Tabs items={[['estado', 'Estado'], ['configuracion', 'Configuración'], ['ordenes', 'Órdenes web'], ['mantenimiento', 'Mantenimiento'], ['historial', 'Historial', history.length]]} />
 
-      {s.installed && (
-        <>
-          <h2>Sincronización de datos</h2>
-          <SyncHealthBox s={s} mongo={mongo} />
-        </>
-      )}
+      <TabPanel id="estado" first>
+        {s.installed
+          ? <SyncHealthBox s={s} mongo={mongo} />
+          : <Banner tone="off" title="No instalada">Actívela en la pestaña <a href="#configuracion">Configuración</a>: el Launcher del equipo
+              servidor la instala al abrir el sistema.</Banner>}
+      </TabPanel>
 
+      <TabPanel id="configuracion">
       <form class="grid box" method="post" action={base}>
         <label>Servicio</label>
         <div>
@@ -295,8 +334,6 @@ componentsPages.get('/clients/:clientId', async (c) => {
           Estos valores se escriben en el <code>.env</code> del servicio y tienen prioridad sobre el registro.</div>
         <span></span><div><button class="primary">Guardar</button></div>
       </form>
-      {s.installed && !target && <div class="msg err">No hay paquetes subidos: no se instalará nada.</div>}
-      {s.enabled && !s.env.UPK_MONGODB_URI && <div class="msg err">Falta la URI de MongoDB: el servicio usará la del registro o .env del equipo, si existe.</div>}
       {mode === 'disabled' && <div class="msg warn">Desactivado: el equipo no recibe la URI de MongoDB ni el webhook (siguen guardados aquí)
         y el servicio no sincroniza. Vuelva a <b>Activo</b> para reanudar.</div>}
 
@@ -326,6 +363,9 @@ componentsPages.get('/clients/:clientId', async (c) => {
         <pre class="box" id="mongo-uri" style="user-select:all;white-space:pre-wrap"></pre>
       </div>
 
+      </TabPanel>
+
+      <TabPanel id="mantenimiento">
       <h2>Equipo vinculado</h2>
       <div class="box actions" style="justify-content:space-between">
         <div>{s.keyHash
@@ -339,17 +379,13 @@ componentsPages.get('/clients/:clientId', async (c) => {
       </div>
       {s.lastContact && <p class="muted">Última consulta del equipo vinculado: <b>{formatDate(s.lastContact.at)}</b>
         {s.lastContact.source === 'service' ? ` por el servicio ${s.lastContact.serviceVersion ?? ''} (consulta cada minuto)` : ' por el Launcher'}
-        {' '}desde {s.lastContact.machine}{s.lastContact.ip ? ` (${s.lastContact.ip})` : ''}. El estado de abajo solo cambia cuando
+        {' '}desde {s.lastContact.machine}{s.lastContact.ip ? ` (${s.lastContact.ip})` : ''}. El estado del historial solo cambia cuando
         se aplica algo; si esta fecha no avanza, ni el servicio ni el Launcher en modo servidor están llegando.</p>}
       {!s.lastContact && s.keyHash && <p class="muted">El Launcher vinculado aún no consultó desde que se registran las consultas.</p>}
-      {rejectedAfterBind(s) && s.lastRejected && <div class="msg err">Rechazado: <b>{s.lastRejected.machine}</b>
-        {s.lastRejected.ip ? ` (${s.lastRejected.ip})` : ''} consultó {formatDate(s.lastRejected.at)} con otra clave. Si ese es el
-        equipo servidor (p. ej. se borró <code>launcher.properties</code> o se reinstaló), reinicie el vínculo y vuelva a abrir el
-        sistema allí.</div>}
       <p class="muted">Reinicie el vínculo si reinstaló el equipo servidor o cambió de PC. Solo consulta el Launcher en
         <b>modo servidor</b>; los equipos en modo cliente nunca instalan el servicio.</p>
 
-      <h2>Estado de la sincronización</h2>
+      <h2>Reconstruir la copia</h2>
       <div class="box actions" style="justify-content:space-between">
         <div>{s.resetId
           ? <span><span class="tag mandatory">reinicio pendiente</span> <span class="muted">pedido {formatDate(s.resetRequestedAt)}.
@@ -373,14 +409,17 @@ componentsPages.get('/clients/:clientId', async (c) => {
         y corrige los campos distintos, sin tocar los que agrega el agente. Con versiones anteriores solo reenvía todo (no borra
         sobrantes). Normalmente no hace falta: la verificación corre sola cada ciclo y cada noche.</p>
 
+      </TabPanel>
+
+      <TabPanel id="ordenes">
       <h2>Órdenes de UPK Web</h2>
       <div class="box">
         <p>{cl.webAccess === true && s.enabled
           ? <span>Acceso web <b>activo</b>.</span>
-          : <span class="muted">Acceso web inactivo: se activa en <a href="/panel/clients">Clientes</a> (casilla <i>Acceso web</i>)
+          : <span class="muted">Acceso web inactivo: se activa en <a href={clientHref(clientId)}>su resumen</a> (casilla <i>Acceso web</i>)
               y requiere la sincronización activa.</span>}
           {' '}Procesador en segundo plano: {cl.webCommandsStatus
-            ? <span><StateTag state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}
+            ? <span><ComponentStateText state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}
                 <span class="muted"> · {formatDate(cl.webCommandsStatus.reportedAt)}</span></span>
             : <span class="muted">sin reporte (aún no se aplicó{cl.webCommandsProcessor === 'app' ? ' o su app lo trae' : ''})</span>}</p>
         <form class="grid" method="post" action={`${base}/web-commands`}>
@@ -410,19 +449,23 @@ componentsPages.get('/clients/:clientId', async (c) => {
         </div>
       </div>
 
+      </TabPanel>
+
+      <TabPanel id="historial">
       <h2>Reportes del Launcher y del servicio</h2>
-      <table>
-        <thead><tr><th>Fecha</th><th>Componente</th><th>Equipo</th><th>Estado</th><th>Versión</th><th>Detalle</th></tr></thead>
+      <table class="stack">
+        <thead><tr><th>Fecha</th><th>Estado</th><th>Componente</th><th>Equipo</th><th>Detalle</th></tr></thead>
         <tbody>
-          {history.length === 0 && <tr><td colspan={6} class="muted">Sin reportes.</td></tr>}
+          {history.length === 0 && <tr><td colspan={5} class="empty">Sin reportes.</td></tr>}
           {history.map((r) => (
             <tr>
-              <td>{formatDate(r.createdAt)}</td><td>{COMPONENT_LABEL[r.component] ?? r.component}</td><td>{r.machine}</td><td><StateTag state={r.state} /></td>
-              <td>{r.version}</td><td class="muted"><pre>{r.detail}</pre></td>
+              <td><Ago d={r.createdAt} /></td><td><ComponentStateText state={r.state} /></td>
+              <td>{COMPONENT_LABEL[r.component] ?? r.component} {r.version}</td><td>{r.machine}</td><td class="muted"><pre>{r.detail}</pre></td>
             </tr>
           ))}
         </tbody>
       </table>
+      </TabPanel>
     </Layout>,
   )
 })

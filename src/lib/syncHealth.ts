@@ -119,10 +119,6 @@ export const HEALTH_LABEL: Record<HealthLevel, string> = {
   ok: 'sincroniza', error: 'con error', stale: 'sin ciclos recientes', offline: 'sin contacto',
   pending: 'sin ciclos aún', inactive: 'desactivado', none: 'sin datos',
 }
-/** Clase de `.tag` para cada nivel. */
-export const HEALTH_TAG: Record<HealthLevel, string> = {
-  ok: 'ok', error: 'failed', stale: 'mandatory', offline: 'failed', pending: 'mandatory', inactive: '', none: '',
-}
 
 /** El servicio consulta cada minuto: más de esto sin noticias = no está en línea. */
 const OFFLINE_MS = 5 * 60 * 1000
@@ -134,7 +130,8 @@ export function healthLevel(s: SyncServiceSettings, now = Date.now()): { level: 
   const serviceContact = s.lastContact?.source === 'service' ? new Date(s.lastContact.at).getTime() : 0
   const lastSeen = Math.max(serviceContact, new Date(h.receivedAt).getTime())
   if (now - lastSeen > OFFLINE_MS) {
-    return { level: 'offline', reason: 'El servicio no consulta a UPK Server: está detenido, el equipo apagado o sin internet.' }
+    const before = healthProblem(h)
+    return { level: 'offline', reason: `El servicio no consulta a UPK Server: está detenido, el equipo apagado o sin internet.${before ? ` Su último ciclo falló: ${before}` : ''}` }
   }
   if (!h.active) return { level: 'inactive', reason: 'Desactivado desde el panel: no sincroniza.' }
   const problem = healthProblem(h)
@@ -146,6 +143,26 @@ export function healthLevel(s: SyncServiceSettings, now = Date.now()): { level: 
     return { level: 'stale', reason: `El último ciclo fue hace más de ${Math.round(staleMs / 60000)} min (cron "${h.cron}").` }
   }
   return { level: 'ok', reason: '' }
+}
+
+/** Un equipo apagado de noche o el fin de semana es normal: «sin contacto» solo es un problema pasado un día. */
+const OFFLINE_ATTENTION_MS = 24 * 3600 * 1000
+
+/** Última señal del equipo (consulta del servicio o del Launcher, o estado recibido). 0 = nunca. */
+export function lastSignal(s: SyncServiceSettings): number {
+  return Math.max(s.lastContact ? new Date(s.lastContact.at).getTime() : 0, s.health ? new Date(s.health.receivedAt).getTime() : 0)
+}
+
+/** Falla ahora, o fallaba en su último estado antes de quedar sin contacto (apagar el equipo no lo arregla). */
+export function isFailing(s: SyncServiceSettings): boolean {
+  return s.enabled && !!s.health && healthProblem(s.health) !== null
+}
+
+/** La sincronización necesita atención: falla, no copia o lleva más de un día sin contacto. */
+export function needsAttention(s: SyncServiceSettings, now = Date.now()): boolean {
+  if (!s.enabled) return false
+  const { level } = healthLevel(s, now)
+  return isFailing(s) || level === 'stale' || (level === 'offline' && now - lastSignal(s) > OFFLINE_ATTENTION_MS)
 }
 
 /** Latido que el servicio (también antes de 1.8.0) escribe en la base del cliente. */

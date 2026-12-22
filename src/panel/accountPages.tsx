@@ -4,6 +4,7 @@ import { checkCredentials, hashPassword, revokeSessions, startSession, useSecond
 import { admins, audit } from '../lib/db.js'
 import { hashRecoveryCode, matchTotp, newRecoveryCodes, newTotpSecret, totpQr } from '../lib/totp.js'
 import { Layout, formatDate } from './layout.js'
+import { PageHead, TabPanel, Tabs } from './ui.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
 
 /** Cuenta: clave, verificación en dos pasos, sesiones y administradores. */
@@ -25,8 +26,10 @@ accountPages.get('/', async (c) => {
   const two = me?.twoFactor
   return c.html(
     <Layout title="Cuenta" username={c.get('username')} active={HOME} ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Cuenta</h1>
+      <PageHead title="Cuenta" sub={`Sesión de ${c.get('username')}.`} />
+      <Tabs items={[['seguridad', 'Seguridad'], ['administradores', 'Administradores', list.length]]} />
 
+      <TabPanel id="seguridad" first>
       <h2>Verificación en dos pasos</h2>
       {two ? (
         <div class="box">
@@ -55,7 +58,7 @@ accountPages.get('/', async (c) => {
       <form method="post" action={`${HOME}/password`} class="grid box">
         <label>Clave actual</label><input type="password" name="current" required autocomplete="current-password" />
         <label>Nueva clave</label><input type="password" name="next" required minlength={10} autocomplete="new-password" />
-        <span></span><button class="primary">Cambiar clave</button>
+        <span></span><div><button class="primary">Cambiar clave</button></div>
       </form>
 
       <h2>Sesiones</h2>
@@ -64,6 +67,9 @@ accountPages.get('/', async (c) => {
         <button>Cerrar mis otras sesiones</button>
       </form>
 
+      </TabPanel>
+
+      <TabPanel id="administradores">
       <h2>Administradores</h2>
       <table>
         <thead><tr><th>Usuario</th><th>Creado</th><th>Dos pasos</th></tr></thead>
@@ -75,8 +81,9 @@ accountPages.get('/', async (c) => {
       <form method="post" action={`${HOME}/admins`} class="grid box">
         <label>Usuario</label><input name="username" required pattern="[A-Za-z0-9._\-]{3,30}" />
         <label>Clave</label><input type="password" name="password" required minlength={10} autocomplete="new-password" />
-        <span></span><button>Agregar administrador</button>
+        <span></span><div><button>Agregar administrador</button></div>
       </form>
+      </TabPanel>
     </Layout>,
   )
 })
@@ -87,8 +94,8 @@ function setupPage(c: Context<PanelEnv>, secret: string, error?: string) {
   c.header('Cache-Control', 'no-store')
   return c.html(
     <Layout title="Activar dos pasos" username={c.get('username')} active={HOME} error={error}>
-      <p><a href={HOME}>← Cuenta</a></p>
-      <h1>Activar la verificación en dos pasos</h1>
+      <p class="crumbs"><a href={HOME}>Cuenta</a> › Dos pasos</p>
+      <PageHead title="Activar la verificación en dos pasos" />
       <div class="box">
         <p><b>1.</b> Escanee este código con su aplicación de autenticación.</p>
         <div style="background:#fff;display:inline-block;border-radius:10px;line-height:0">{raw(totpQr(c.get('username'), secret))}</div>
@@ -133,7 +140,7 @@ accountPages.post('/2fa/confirm', async (c) => {
   c.header('Cache-Control', 'no-store')
   return c.html(
     <Layout title="Códigos de recuperación" username={username} active={HOME} ok="Verificación en dos pasos activada.">
-      <h1>Guarde sus códigos de recuperación</h1>
+      <PageHead title="Guarde sus códigos de recuperación" />
       <div class="box">
         <p>Si pierde el teléfono, cada uno sirve <b>una vez</b> en lugar del código. No se vuelven a mostrar: guárdelos fuera del
           teléfono.</p>

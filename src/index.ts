@@ -36,7 +36,7 @@ app.use('*', async (c, next) => {
   return bodyLimit({ maxSize: 256 * 1024 })(c, next)
 })
 
-app.get('/', (c) => c.redirect('/panel/versions'))
+app.get('/', (c) => c.redirect('/panel/home'))
 app.get('/health', (c) => c.json({ ok: true }))
 app.route('/api/v1', publicRoutes)
 app.route('/api/admin', adminRoutes)

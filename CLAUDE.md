@@ -20,7 +20,7 @@ Servidor de versiones/actualizaciones que consulta **UPK Launcher** (`../UPK_Lau
 `src/index.ts` (arranque, cabeceras, límites) · `src/routes/public.ts` (update, downloads con Range, report) ·
 `src/routes/admin.ts` (subida con token Bearer, lista de clientes) · `src/lib/releases.ts` (`registerVersion`,
 `validateTargets`, `computeUpdate`, `clientVersionKinds`) · `src/lib/version.ts` (debe comportarse igual que
-`VersionUtil.comparar` del Launcher) · `src/panel/` (JSX en servidor; `ClientPicker` + `PANEL_SCRIPT` en `layout.tsx`;
+`VersionUtil.comparar` del Launcher) · `src/panel/` (JSX en servidor; ver *Panel*;
 sesión con cookie firmada, CSRF por Origin + SameSite=Strict).
 
 ## Contrato con el Launcher (no romper)
@@ -77,14 +77,30 @@ componentes siguen con `isValidVersion` (sin sufijo). Igual en el Launcher: `Ver
 `src/panel/launcherPages.tsx`. Una sola versión `current` para todos los clientes activos; `settings._id=launcher`
 → `distribution` (pausa). `/update` agrega `launcher` solo si llega `launcherVersion` menor (Launchers < 1.1.0 no lo
 envían). Reportes con `component: 'launcher'` (no cambian `clients.lastVersion`); `clientMachines.launcherVersion`.
-Panel: menú lateral agrupado, modo oscuro automático, tokens CSS en `STYLESHEET`; subidas multipart por XHR con
-barra de progreso y botones deshabilitados (`PANEL_SCRIPT`; sigue `xhr.responseURL` tras la redirección);
-`?v=2` en style.css/panel.js para romper la caché de 1 h al cambiarlos.
+
+## Panel (`src/panel/`)
+- `styles.ts` (`STYLESHEET`: tokens claros y oscuros en `:root`), `script.ts` (`PANEL_SCRIPT`), `ui.tsx` (piezas comunes:
+  `PageHead`, `Stat`, `Meter`, `BarList`, `Columns`, `Tabs`/`TabPanel`, `FilterBar`, `State`, `Banner`, `Help`, `Ago`, formatos),
+  `labels.ts` (nombres en español de resultados y auditoría), `layout.tsx` (menú con contadores, `ClientPicker`). `?v=` de
+  style.css y panel.js es el hash de su contenido (`ASSETS`): no hay que subirlo a mano.
+- **`PANEL_SCRIPT` va en `String.raw`** (sin comillas invertidas ni `${`; un `\n` se escribe con una sola barra). TypeScript no lo revisa:
+  en 2026-12 un `'\n'` sin escapar dejó todo `panel.js` sin funcionar, incluida la confirmación con la lista de clientes antes
+  de publicar. `npm run build` lo compila (`scripts/checkPanelScript.ts`) y falla si no es JavaScript válido.
+- **Inicio** (`homePage.tsx`, `/panel/home`): cifras, «Necesita atención» y estado de cada cliente. `/panel/find` es el buscador
+  «Ir a un cliente…» del menú.
+- **Ficha del cliente** (`/panel/clients/:id`): resumen y configuración (activo, acceso web, catálogo, equipos, titular).
+  `ClientHeader` pone las mismas pestañas en sus páginas: Resumen · Sincronización · Equipos · UPK Web · Catálogo · IA. La lista de
+  *Clientes* ya no se edita por fila.
+- `needsAttention` (`lib/syncHealth.ts`): falla (también si fallaba antes de apagarse el equipo), sin ciclos recientes, o más de
+  24 h sin contacto. Un equipo apagado hace menos sale en gris y no cuenta como problema.
+- Filtros por atributos: `data-filter`, `data-q`, `data-flags`; `tr[data-href]` abre la fila; `table.stack` pasa a tarjetas en
+  el teléfono. Sin JavaScript todo queda visible (clase `html.js`).
+- Subidas multipart por XHR con barra de progreso y botones deshabilitados (sigue `xhr.responseURL` tras la redirección).
 
 ## Registro de equipos (telemetría básica)
 `/update` recibe además `machine`, `machineId` (32 hex: SHA-256 del MachineGuid de Windows, lo calcula el Launcher) y
 `mode`; `recordMachine` hace upsert en `clientMachines` (único por clientId+machineId). Se desactiva por cliente
-(`clients.telemetry=false`, casilla *Registrar equipos* en Clientes). Clientes muestra equipos de los últimos 30 días
+(`clients.telemetry=false`, casilla *Registrar equipos* en la ficha del cliente). Clientes muestra equipos de los últimos 30 días
 y marca en rojo más de uno en modo servidor; detalle en `/panel/clients/:id/machines`. Launchers viejos no lo envían.
 
 ## Equipos web y cierre de sesiones de UPK Web
@@ -93,7 +109,7 @@ y marca en rojo más de uno en modo servidor; detalle en `/panel/clients/:id/mac
 cada navegador la cookie `upk_web_browser` (id al azar; no es la del dispositivo de soporte) y guarda en la sesión
 `browserId` + `loginMs`. Con `telemetry`, escribe en la base del negocio `webDevices` (navegador, usuario, inicios) y
 `webUsage` (minutos por navegador y día, TTL 90 días; un minuto = una consulta de `/api/badges`). Página
-`/panel/clients/:id/web` (enlace «equipos web» en Clientes): lee esas colecciones en vivo con `withClientDb`, «Cerrar» /
+`/panel/clients/:id/web` (pestaña *UPK Web* del cliente): lee esas colecciones en vivo con `withClientDb`, «Cerrar» /
 «Permitir de nuevo» un navegador y «Cerrar todas las sesiones». UPK Web lo aplica en ≤ 5 min (caché de la conexión) y
 borra la cookie de sesión; quitar «Acceso web» también corta en ≤ 5 min. Sin IP ni páginas visitadas.
 Límite de dispositivos con sesión abierta a la vez **por negocio**, sin importar el usuario (`lib/webSessions.ts`):
@@ -146,7 +162,7 @@ la página Launcher. El despliegue automático por webhook de GitHub funciona (p
 ## API para UPK Web
 `src/routes/web.ts`: `GET /api/web/clients/:clientId` con `Authorization: Bearer <WEB_API_TOKEN>` (comparación en tiempo
 constante; sin `WEB_API_TOKEN` la ruta responde 404). Devuelve `{clientId, name, mongoUri, mongoDb}` desde
-`clients.syncService.env` solo si el cliente está activo y tiene `webAccess: true` (casilla *Acceso web* en Clientes);
+`clients.syncService.env` solo si el cliente está activo y tiene `webAccess: true` (casilla *Acceso web* en la ficha del cliente);
 si no, el mismo 404 (no revela si existe); 409 si falta la URI o la base. La respuesta trae además `mediaId` (`clients.mediaId`, 12
 caracteres al azar, único, lo crea `ensureMediaId` la primera vez): prefijo público de las fotos en R2 y del catálogo,
 porque el `clientId` sirve para iniciar sesión en UPK Web y no debe aparecer en direcciones públicas. UPK Web (`../UPK_Web`, Vercel) la usa al iniciar
@@ -166,7 +182,7 @@ dispositivo cierra sus sesiones (UPK Web revisa en cada consulta, caché 1 min);
 anterior. Push: `filterSupportSubscriptions` borra las suscripciones del usuario de soporte sin `supportDeviceId` activo.
 
 ## Catálogo web (`src/lib/catalog.ts`)
-UPK Server guarda solo lo que no decide el negocio, en `clients.catalog`: `allowed` (casilla *Catálogo web* en Clientes),
+UPK Server guarda solo lo que no decide el negocio, en `clients.catalog`: `allowed` (casilla *Catálogo web* en la ficha del cliente),
 `slug` (dirección pública `/c/<slug>`, índice único parcial; `slugProblem`: 3–40 `[a-z0-9-]`, palabras reservadas y nunca
 parecida al `clientId`) y `suspendedReason/At/By` (página `/panel/clients/:id/catalog`: suspender con motivo o quitar la
 suspensión). API web: `GET /api/web/clients/:clientId/catalog` → `{allowed, suspended, slug, mediaId}` y

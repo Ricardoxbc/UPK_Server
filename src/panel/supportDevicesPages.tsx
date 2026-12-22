@@ -3,6 +3,7 @@ import { config } from '../lib/config.js'
 import { audit, supportDevices, supportRejections, type SupportDevice } from '../lib/db.js'
 import { createSupportDevice, renewEnrollment } from '../lib/supportDevices.js'
 import { Layout, formatDate } from './layout.js'
+import { Ago, Help, PageHead } from './ui.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 /**
@@ -30,13 +31,11 @@ async function page(c: Context<PanelEnv>, created?: { device: SupportDevice; tok
   const rejections = await supportRejections().find().sort({ createdAt: -1 }).limit(50).toArray()
   return c.html(
     <Layout title="Dispositivos de soporte" username={c.get('username')} active="/panel/support-devices" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Dispositivos de soporte</h1>
-      <p class="muted">
-        El usuario de soporte (cédula {config.supportIdNumbers.join(', ') || '—'}, el administrador de desarrollo de las
+      <PageHead title="Dispositivos de soporte" sub="Los únicos navegadores desde los que el usuario de soporte puede entrar a UPK Web." />
+      <Help><p>El usuario de soporte (cédula {config.supportIdNumbers.join(', ') || '—'}, el administrador de desarrollo de las
         versiones viejas de la app) solo puede entrar a UPK Web desde estos navegadores, en cualquier negocio. Desde
         cualquier otro se rechaza con el mismo mensaje que una clave incorrecta. Al quitar un dispositivo, sus sesiones
-        se cierran en menos de un minuto.
-      </p>
+        se cierran en menos de un minuto.</p></Help>
       {created && (
         <div class="box" style="margin-bottom:14px">
           <b>Enlace para «{created.device.name}».</b> Ábralo en ese navegador antes de 15 minutos (sirve una sola vez; no
@@ -48,17 +47,17 @@ async function page(c: Context<PanelEnv>, created?: { device: SupportDevice; tok
           {!config.webAppUrl && <p class="muted">Falta WEB_APP_URL: anteponga la dirección de UPK Web al enlace.</p>}
         </div>
       )}
-      <table>
+      <table class="stack">
         <thead><tr><th>Nombre</th><th>Estado</th><th>Creado</th><th>Registrado</th><th>Último uso</th><th></th></tr></thead>
         <tbody>
-          {list.length === 0 && <tr><td colspan={6} class="muted">Aún no hay dispositivos: el usuario de soporte no puede entrar a UPK Web.</td></tr>}
+          {list.length === 0 && <tr><td colspan={6} class="empty">Aún no hay dispositivos: el usuario de soporte no puede entrar a UPK Web.</td></tr>}
           {list.map((d) => (
             <tr>
-              <td><b>{d.name}</b>{d.enrolledUserAgent && <div class="muted" style="font-size:12px">{d.enrolledUserAgent.slice(0, 90)}</div>}</td>
-              <td>{deviceState(d)}{d.revokedAt && <div class="muted" style="font-size:12px">{formatDate(d.revokedAt)} por {d.revokedBy}</div>}</td>
-              <td>{formatDate(d.createdAt)} <span class="muted">por {d.createdBy}</span></td>
+              <td><b>{d.name}</b>{d.enrolledUserAgent && <div class="muted">{d.enrolledUserAgent.slice(0, 90)}</div>}</td>
+              <td>{deviceState(d)}{d.revokedAt && <div class="muted">{formatDate(d.revokedAt)} por {d.revokedBy}</div>}</td>
+              <td>{formatDate(d.createdAt)}<span class="sub">por {d.createdBy}</span></td>
               <td>{formatDate(d.enrolledAt)}</td>
-              <td>{formatDate(d.lastUsedAt)}{d.lastClientId && <div class="muted" style="font-size:12px">{d.lastClientId}{d.lastIp ? ` · ${d.lastIp}` : ''}</div>}</td>
+              <td><Ago d={d.lastUsedAt} none="nunca" />{d.lastClientId && <div class="muted">{d.lastClientId}{d.lastIp ? ` · ${d.lastIp}` : ''}</div>}</td>
               <td>{!d.revokedAt && (
                 <div class="actions">
                   <form class="inline" method="post" action={`/panel/support-devices/${d._id}/link`}
@@ -74,22 +73,22 @@ async function page(c: Context<PanelEnv>, created?: { device: SupportDevice; tok
           ))}
         </tbody>
       </table>
-      <form method="post" action="/panel/support-devices" class="actions">
+      <form method="post" action="/panel/support-devices" class="actions box">
         <input name="name" placeholder="Nombre (ej.: Teléfono de Ricardo)" required size={32} maxlength={60} />
         <button class="primary">Agregar dispositivo</button>
       </form>
 
       <h2>Intentos rechazados</h2>
       <p class="muted">Inicios de sesión del usuario de soporte desde navegadores no registrados (últimos 50 · se guardan 180 días).</p>
-      <table>
-        <thead><tr><th>Fecha</th><th>Negocio</th><th>Motivo</th><th>IP</th><th>Navegador</th></tr></thead>
+      <table class="stack">
+        <thead><tr><th>Negocio</th><th>Motivo</th><th>IP</th><th>Navegador</th><th>Fecha</th></tr></thead>
         <tbody>
-          {rejections.length === 0 && <tr><td colspan={5} class="muted">Sin intentos rechazados.</td></tr>}
+          {rejections.length === 0 && <tr><td colspan={5} class="empty">Sin intentos rechazados.</td></tr>}
           {rejections.map((r) => (
             <tr>
-              <td>{formatDate(r.createdAt)}</td><td>{r.clientId}</td>
+              <td><b>{r.clientId}</b></td>
               <td>{REASON_LABEL[r.reason] ?? r.reason}{r.deviceName ? ` («${r.deviceName}»)` : ''}</td>
-              <td>{r.ip ?? '—'}</td><td class="muted">{r.userAgent?.slice(0, 90) ?? '—'}</td>
+              <td>{r.ip ?? '—'}</td><td class="muted">{r.userAgent?.slice(0, 90) ?? '—'}</td><td><Ago d={r.createdAt} /></td>
             </tr>
           ))}
         </tbody>

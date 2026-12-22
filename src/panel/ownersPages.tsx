@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { audit, clients, owners } from '../lib/db.js'
 import { Layout } from './layout.js'
-import { ClientRow, loadClientStats, ownerHref } from './clientsPages.js'
+import { ClientRow, ClientsTable, loadClientStats, ownerHref } from './clientsPages.js'
+import { Avatar, TabPanel, Tabs, plural } from './ui.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 /** Titulares: la persona dueña de varios clientes (una empresa o servidor por cliente.id). */
@@ -15,7 +16,7 @@ ownersPages.post('/', async (c) => {
   if (!name) return redirectWith(c, '/panel/clients', 'error', 'Escriba el nombre del titular')
   const r = await owners().insertOne({ name, phone: text(form.phone, 40), notes: '', createdAt: new Date() })
   await audit(c.get('username'), 'owner.create', `${r.insertedId.toHexString()}: ${name}`)
-  return redirectWith(c, ownerHref(r.insertedId), 'ok', `Titular ${name} agregado. Agregue sus clientes abajo.`)
+  return redirectWith(c, ownerHref(r.insertedId), 'ok', `Titular ${name} agregado. Agregue sus clientes en «Agregar cliente».`)
 })
 
 ownersPages.get('/:id', async (c) => {
@@ -25,51 +26,51 @@ ownersPages.get('/:id', async (c) => {
   const href = ownerHref(owner._id!)
   const list = await clients().find({ ownerId: owner._id }).sort({ clientId: 1 }).toArray()
   const stats = await loadClientStats(list)
-  const ownerList = await owners().find().sort({ name: 1 }).toArray()
   const free = await clients().find({ ownerId: { $in: [null] } }, { projection: { clientId: 1, name: 1 } })
     .sort({ clientId: 1 }).toArray()
   return c.html(
     <Layout title={`Titular · ${owner.name}`} username={c.get('username')} active="/panel/clients" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <p><a href="/panel/clients">← Clientes</a></p>
-      <h1>{owner.name} <span class="muted">{list.length} {list.length === 1 ? 'cliente' : 'clientes'}</span></h1>
+      <p class="crumbs"><a href="/panel/clients">Clientes</a> › {owner.name}</p>
+      <div class="head"><div class="who"><Avatar name={owner.name} big owner />
+        <div><h1>{owner.name}</h1><small>Titular · {plural(list.length, 'cliente')}{owner.phone ? ` · ${owner.phone}` : ''}</small></div></div></div>
+      <Tabs items={[['clientes', 'Clientes', list.length], ['datos', 'Datos y notas'], ['agregar', 'Agregar cliente']]} />
 
-      <form class="grid box" method="post" action={href}>
-        <label>Nombre</label><input name="name" value={owner.name} required maxlength={100} />
-        <label>Teléfono</label><input name="phone" value={owner.phone} maxlength={40} />
-        <label>Notas</label><textarea name="notes" rows={3} maxlength={1000}>{owner.notes}</textarea>
-        <span></span><div><button class="primary">Guardar</button></div>
-      </form>
+      <TabPanel id="clientes" first>
+        <ClientsTable id="owner-clients">
+          {list.length === 0 && <tr><td colspan={6} class="empty">Este titular aún no tiene clientes.</td></tr>}
+          {list.map((cl) => <ClientRow cl={cl} stats={stats} />)}
+        </ClientsTable>
+        <p class="muted">Para quitar un cliente de este titular, abra su ficha, elija «Sin titular» y guarde.</p>
+        {owner.notes && <div class="box"><h3>Notas</h3><pre>{owner.notes}</pre></div>}
+      </TabPanel>
 
-      <h2>Clientes</h2>
-      <table>
-        <thead><tr><th>Cliente</th><th>Instalada</th><th>Disponible</th><th>Último contacto</th><th>Equipos (30 días)</th><th>Configuración</th></tr></thead>
-        <tbody>
-          {list.length === 0 && <tr><td colspan={6} class="muted">Este titular aún no tiene clientes.</td></tr>}
-          {list.map((cl) => <ClientRow cl={cl} stats={stats} owners={ownerList} back={href} />)}
-        </tbody>
-      </table>
-      <p class="muted">Para quitar un cliente de este titular, elija «Sin titular» en su fila y guarde.
-        Su sincronización está en <a href="/panel/components">Sincronización</a>.</p>
+      <TabPanel id="datos">
+        <form class="grid box" method="post" action={href}>
+          <label>Nombre</label><input name="name" value={owner.name} required maxlength={100} />
+          <label>Teléfono</label><input name="phone" value={owner.phone} maxlength={40} />
+          <label>Notas</label><textarea name="notes" rows={4} maxlength={1000}>{owner.notes}</textarea>
+          <span></span><div><button class="primary">Guardar</button></div>
+        </form>
+        <form method="post" action={`${href}/delete`} class="box actions between"
+          onsubmit="return confirm('¿Eliminar este titular? Sus clientes no se borran: quedan sin titular.')">
+          <div><b>Eliminar titular</b><div class="muted">Sus clientes no se borran: vuelven a aparecer sueltos en la lista de clientes.</div></div>
+          <button class="danger">Eliminar titular</button>
+        </form>
+      </TabPanel>
 
-      <h2>Agregar cliente</h2>
-      {free.length === 0
-        ? <p class="muted">Todos los clientes ya tienen titular.</p>
-        : (
-          <form method="post" action={`${href}/clients`} class="actions box">
-            <select name="clientId" required>
-              <option value="">Elegir cliente sin titular…</option>
-              {free.map((cl) => <option value={cl.clientId}>{cl.clientId}{cl.name ? ` · ${cl.name}` : ''}</option>)}
-            </select>
-            <button class="primary">Agregar</button>
-          </form>
-        )}
-
-      <h2>Eliminar titular</h2>
-      <form method="post" action={`${href}/delete`} class="box actions" style="justify-content:space-between"
-        onsubmit="return confirm('¿Eliminar este titular? Sus clientes no se borran: quedan sin titular.')">
-        <div class="muted">Sus clientes no se borran: vuelven a aparecer sueltos en la lista de clientes.</div>
-        <button class="danger">Eliminar titular</button>
-      </form>
+      <TabPanel id="agregar">
+        {free.length === 0
+          ? <p class="muted">Todos los clientes ya tienen titular.</p>
+          : (
+            <form method="post" action={`${href}/clients`} class="actions box">
+              <select name="clientId" required aria-label="Cliente sin titular">
+                <option value="">Elegir cliente sin titular…</option>
+                {free.map((cl) => <option value={cl.clientId}>{cl.clientId}{cl.name ? ` · ${cl.name}` : ''}</option>)}
+              </select>
+              <button class="primary">Agregar</button>
+            </form>
+          )}
+      </TabPanel>
     </Layout>,
   )
 })

@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "tsx watch --env-file=.env src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node dist/scripts/checkPanelScript.js",
     "start": "node --max-old-space-size=160 dist/src/index.js",
     "create-admin": "node dist/scripts/createAdmin.js",
     "reset-2fa": "node dist/scripts/resetTwoFactor.js",

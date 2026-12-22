@@ -8,15 +8,14 @@ import { ValidationError } from '../lib/releases.js'
 import { fileStatus, MAX_JAR_BYTES, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
 import { publicBaseUrl } from '../routes/public.js'
+import { machinesHref } from './clientHeader.js'
+import { RESULT_LABEL } from './labels.js'
 import { Layout, formatDate, formatSize } from './layout.js'
+import { Ago, BarList, FilterBar, Help, PageHead, Stat, State, TabPanel, Tabs, formatInt } from './ui.js'
 import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 export const launcherPages = new Hono<PanelEnv>()
 
-const RESULT_LABEL: Record<string, string> = {
-  updated: 'actualizado', failed: 'fallido', reverted: 'revertido', cancelled: 'cancelado',
-  skipped: 'omitido', postponed: 'pospuesto',
-}
 const MACHINE_DAYS = 30
 
 async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; expiresAt: Date; maxDownloads: number }) {
@@ -32,21 +31,29 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
     .sort((a, b) => compareVersions(a.launcherVersion, b.launcherVersion) || a.clientId.localeCompare(b.clientId))
   const upToDate = current ? machines.filter((m) => m.launcherVersion === current.number).length : 0
   const legacy = machines.filter((m) => !m.launcherVersion).length
+  const byVersion = new Map<string, number>()
+  for (const m of machines) byVersion.set(m.launcherVersion ?? '', (byVersion.get(m.launcherVersion ?? '') ?? 0) + 1)
+  const versionRows = [...byVersion.entries()].sort((a, b) => compareVersions(b[0] || null, a[0] || null))
+  const machineFlag = (v?: string) => (!v ? 'legacy' : current && v === current.number ? 'ok' : 'behind')
   const status = current?.path ? await fileStatus(current.path, current.size) : 'ok'
 
   return c.html(
     <Layout title="Launcher" username={c.get('username')} active="/panel/launcher" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Launcher</h1>
-      <p class="muted">Versión del propio <code>Launcher.jar</code>. Hay una sola versión actual y se entrega a <b>todos los
-        clientes activos</b>: cada Launcher la descarga en segundo plano, la verifica (SHA-256 + firma), la instala al
-        cerrarse con una autoprueba y, si falla, vuelve solo a la anterior. Los Launcher antiguos (sin versión informada)
-        no saben autoactualizarse: instálelos a mano con un enlace temporal.</p>
+      <PageHead title="Launcher" sub="El programa que instala y actualiza la app en cada equipo. Hay una sola versión para todos los clientes activos.">
+        <form method="post" action="/panel/launcher/distribution"
+          onsubmit={s.distribution
+            ? "return confirm('¿Pausar la distribución? Ningún Launcher se actualizará hasta reactivarla.')"
+            : "return confirm('¿Reactivar la distribución? Todos los Launcher con una versión menor se actualizarán.')"}>
+          <input type="hidden" name="enabled" value={s.distribution ? '0' : '1'} />
+          <button class={s.distribution ? 'danger' : 'primary'}>{s.distribution ? 'Pausar distribución' : 'Reactivar distribución'}</button>
+        </form>
+      </PageHead>
 
       <div class="stats">
-        <div class="stat"><b>{current ? current.number : '—'}</b><span>Versión actual</span></div>
-        <div class="stat"><b>{s.distribution ? 'Activa' : 'En pausa'}</b><span>Distribución</span></div>
-        <div class="stat"><b>{upToDate} / {machines.length}</b><span>Equipos al día (últimos {MACHINE_DAYS} días)</span></div>
-        <div class="stat"><b>{legacy}</b><span>Equipos con Launcher antiguo</span></div>
+        <Stat icon="rocket" label="Versión actual" value={current ? current.number : '—'} hint={current ? <>Subida <Ago d={current.createdAt} /> por {current.createdBy}</> : 'Aún no se subió ninguna'} />
+        <Stat icon="check" label={`Equipos al día (${MACHINE_DAYS} días)`} value={<>{upToDate} <small>de {machines.length}</small></>} meter={{ value: upToDate, max: machines.length }} />
+        <Stat icon="alert" label="Con Launcher antiguo" value={formatInt(legacy)} tone={legacy > 0 ? 'warn' : undefined} hint={legacy > 0 ? 'No se actualizan solos' : 'Ninguno'} />
+        <Stat text icon="link" label="Distribución" value={s.distribution ? 'Activa' : 'En pausa'} tone={s.distribution ? undefined : 'warn'} hint={`${links.length} enlace(s) temporal(es) vigente(s)`} />
       </div>
 
       {current && status !== 'ok' && (
@@ -57,26 +64,39 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
         <div class="msg warn">Distribución en pausa: ningún Launcher recibe la versión actual. Los enlaces temporales siguen funcionando.</div>
       )}
 
-      <div class="box">
-        <div class="actions" style="justify-content:space-between">
-          <div>
-            {current
-              ? <><b>Launcher {current.number}</b> <span class="tag current">actual</span>
-                <div class="muted">{formatSize(current.size)} · subido {formatDate(current.createdAt)} por {current.createdBy}</div>
-                <div class="muted">SHA-256 <code>{current.sha256}</code></div>
-                {current.notes && <pre class="muted" style="margin-top:6px">{current.notes}</pre>}</>
-              : <span class="muted">Todavía no se subió ninguna versión del Launcher.</span>}
-          </div>
-          <form method="post" action="/panel/launcher/distribution"
-            onsubmit={s.distribution
-              ? "return confirm('¿Pausar la distribución? Ningún Launcher se actualizará hasta reactivarla.')"
-              : "return confirm('¿Reactivar la distribución? Todos los Launcher con una versión menor se actualizarán.')"}>
-            <input type="hidden" name="enabled" value={s.distribution ? '0' : '1'} />
-            <button class={s.distribution ? 'danger' : 'primary'}>{s.distribution ? 'Pausar distribución' : 'Reactivar distribución'}</button>
-          </form>
-        </div>
-      </div>
+      <Tabs items={[['equipos', 'Equipos', machines.length], ['enlace', 'Enlace temporal', links.length], ['subir', 'Subir versión'], ['historial', 'Historial', history.length], ['reportes', 'Reportes', launcherReports.length]]} />
 
+      <TabPanel id="equipos" first>
+        {versionRows.length > 0 && (
+          <div class="box"><h3>Equipos por versión del Launcher</h3>
+            <BarList items={versionRows.map(([v, n]) => ({ label: v || 'Antiguo (sin versión)', value: n, dim: !v }))} /></div>
+        )}
+        <FilterBar table="#launcher-machines" placeholder="Buscar cliente o equipo"
+          flags={[['', 'Todos', machines.length], ['ok', 'Al día', upToDate], ['behind', 'Por actualizar', machines.length - upToDate - legacy], ['legacy', 'Antiguos', legacy]]} />
+        <table id="launcher-machines" class="stack">
+          <thead><tr><th>Equipo</th><th>Cliente</th><th>Launcher</th><th>App</th><th>Último inicio</th></tr></thead>
+          <tbody>
+            {machines.length === 0 && <tr data-static><td colspan={5} class="empty">Ningún equipo informó en este periodo.</td></tr>}
+            {machines.map((m) => (
+              <tr data-flags={machineFlag(m.launcherVersion)}>
+                <td><b>{m.machine || '¿?'}</b><span class="sub">{m.mode}</span></td>
+                <td><a href={machinesHref(m.clientId)}>{m.clientId}</a></td>
+                <td>{!m.launcherVersion
+                  ? <State tone="err">antiguo</State>
+                  : current && m.launcherVersion === current.number ? <State tone="ok">{m.launcherVersion}</State> : <State tone="warn">{m.launcherVersion}</State>}</td>
+                <td>{m.lastVersion}</td>
+                <td><Ago d={m.lastSeenAt} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <Help><p>Cada Launcher descarga la versión actual en segundo plano, la verifica (SHA-256 + firma), la instala al
+          cerrarse con una autoprueba y, si falla, vuelve solo a la anterior. Los Launcher antiguos (sin versión informada)
+          no saben autoactualizarse: instálelos a mano con un enlace temporal. Cada descarga usa una URL firmada que vence a los
+          {' '}{DOWNLOAD_URL_MINUTES} minutos.</p></Help>
+      </TabPanel>
+
+      <TabPanel id="enlace">
       <h2>Enlace público temporal</h2>
       <p class="muted">Para descargar el Launcher actual en un equipo sin autoactualización (primera instalación o Launcher
         antiguo). El enlace se muestra una sola vez; se puede revocar.</p>
@@ -96,7 +116,7 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
         <button class="primary" disabled={!current}>Generar enlace</button>
       </form>
       {links.length > 0 && (
-        <table style="margin-top:12px">
+        <table class="stack" style="margin-top:12px">
           <thead><tr><th>Creado</th><th>Versión</th><th>Vence</th><th>Descargas</th><th>Nota</th><th></th></tr></thead>
           <tbody>
             {links.map((l) => (
@@ -113,6 +133,9 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
         </table>
       )}
 
+      </TabPanel>
+
+      <TabPanel id="subir">
       <h2>Subir nueva versión</h2>
       <p class="muted">Lo normal es <code>Firmador publicar-launcher</code>. Desde aquí: firme con
         <code>java -cp Launcher.jar com.upksoft.launcher.tools.Firmador firmar Launcher.jar private_key.b64</code>.
@@ -128,61 +151,53 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
         <span></span><div><button class="primary">Subir y distribuir</button> <span class="muted">máx. {MAX_JAR_BYTES / 1048576} MB</span></div>
       </form>
 
-      <h2>Historial de versiones</h2>
-      <table>
-        <thead><tr><th>Versión</th><th>Estado</th><th>Tamaño</th><th>Subida</th><th>Reemplazada</th><th>Notas</th></tr></thead>
+      </TabPanel>
+
+      <TabPanel id="historial">
+      {current && (
+        <div class="box"><b>Launcher {current.number}</b> <span class="tag current">actual</span>
+          <div class="muted">{formatSize(current.size)} · subido {formatDate(current.createdAt)} por {current.createdBy}</div>
+          <div class="muted">SHA-256 <code>{current.sha256}</code></div>
+          {current.notes && <pre class="muted" style="margin-top:6px">{current.notes}</pre>}</div>
+      )}
+      <h2>Versiones subidas</h2>
+      <table class="stack">
+        <thead><tr><th>Versión</th><th>Notas</th><th>Estado</th><th>Subida</th><th>Reemplazada</th></tr></thead>
         <tbody>
-          {history.length === 0 && <tr><td colspan={6} class="muted">Sin versiones.</td></tr>}
+          {history.length === 0 && <tr><td colspan={5} class="empty">Sin versiones.</td></tr>}
           {history.map((r) => (
             <tr>
-              <td><b>{r.number}</b></td>
+              <td><b>{r.number}</b><span class="sub">{formatSize(r.size)}</span></td>
+              <td class="muted">{r.notes.split('\n')[0].slice(0, 80)}</td>
               <td>{r.state === 'current' ? <span class="tag current">actual</span> : <span class="tag">anterior</span>}
                 {!r.path && <span class="tag" title="Se conservan los archivos de las 3 anteriores">sin archivo</span>}</td>
-              <td class="num">{formatSize(r.size)}</td>
-              <td>{formatDate(r.createdAt)}<div class="muted">por {r.createdBy}</div></td>
+              <td>{formatDate(r.createdAt)}<span class="sub">por {r.createdBy}</span></td>
               <td>{formatDate(r.archivedAt)}</td>
-              <td class="muted">{r.notes.split('\n')[0].slice(0, 80)}</td>
             </tr>
           ))}
         </tbody>
       </table>
 
-      <h2>Equipos (últimos {MACHINE_DAYS} días)</h2>
-      <table>
-        <thead><tr><th>Cliente</th><th>Equipo</th><th>Modo</th><th>Launcher</th><th>App</th><th>Último inicio</th></tr></thead>
-        <tbody>
-          {machines.length === 0 && <tr><td colspan={6} class="muted">Ningún equipo informó en este periodo.</td></tr>}
-          {machines.map((m) => (
-            <tr>
-              <td><a href={`/panel/clients/${encodeURIComponent(m.clientId)}/machines`}>{m.clientId}</a></td>
-              <td>{m.machine || <span class="muted">?</span>}</td>
-              <td class="muted">{m.mode}</td>
-              <td>{!m.launcherVersion
-                ? <span class="tag mandatory">antiguo</span>
-                : <>{m.launcherVersion} {current && m.launcherVersion === current.number && <span class="tag ok">al día</span>}</>}</td>
-              <td>{m.lastVersion}</td>
-              <td>{formatDate(m.lastSeenAt)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      </TabPanel>
 
+      <TabPanel id="reportes">
       <h2>Reportes de autoactualización</h2>
-      <table>
-        <thead><tr><th>Fecha</th><th>Cliente</th><th>Equipo</th><th>Versión</th><th>Resultado</th><th>Detalle</th></tr></thead>
+      <table class="stack">
+        <thead><tr><th>Equipo</th><th>Cliente</th><th>Resultado</th><th>Versión</th><th>Detalle</th><th>Fecha</th></tr></thead>
         <tbody>
-          {launcherReports.length === 0 && <tr><td colspan={6} class="muted">Sin reportes.</td></tr>}
+          {launcherReports.length === 0 && <tr><td colspan={6} class="empty">Sin reportes.</td></tr>}
           {launcherReports.map((r) => (
             <tr>
-              <td>{formatDate(r.createdAt)}</td><td>{r.clientId}</td><td>{r.machine}</td>
-              <td>{r.fromVersion} → {r.toVersion}</td>
+              <td><b>{r.machine}</b></td><td>{r.clientId}</td>
               <td><span class={`tag ${r.result}`}>{RESULT_LABEL[r.result] ?? r.result}</span></td>
-              <td class="muted">{r.detail}</td>
+              <td>{r.fromVersion} → <b>{r.toVersion}</b></td>
+              <td class="muted">{r.detail || '—'}</td>
+              <td><Ago d={r.createdAt} /></td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p class="muted">Cada Launcher recibe una URL de descarga firmada que vence a los {DOWNLOAD_URL_MINUTES} minutos.</p>
+      </TabPanel>
     </Layout>,
   )
 }

@@ -1,23 +1,36 @@
 import type { SyncServiceSettings, SyncVerification } from '../lib/db.js'
-import { ago, HEALTH_LABEL, HEALTH_TAG, healthLevel, type MongoHeartbeat } from '../lib/syncHealth.js'
-import { formatDate } from './layout.js'
+import { HEALTH_LABEL, healthLevel, needsAttention, type HealthLevel, type MongoHeartbeat } from '../lib/syncHealth.js'
+import { Ago, Banner, Help, Stat, State, formatDate, formatInt, type Tone } from './ui.js'
+
+const HEALTH_TONE: Record<HealthLevel, Tone> = {
+  ok: 'ok', error: 'err', stale: 'warn', offline: 'err', pending: 'warn', inactive: 'off', none: 'off',
+}
+const HEALTH_TITLE: Record<HealthLevel, string> = {
+  ok: 'Sincroniza bien', error: 'Con error', stale: 'Sin ciclos recientes', offline: 'Sin contacto con el equipo',
+  pending: 'Esperando el primer ciclo', inactive: 'Desactivado', none: 'Sin datos del servicio',
+}
+
+/** Color del estado; sin contacto desde hace poco (equipo apagado) es gris, no rojo. */
+function healthTone(s: SyncServiceSettings): Tone {
+  const { level } = healthLevel(s)
+  return level === 'offline' && !needsAttention(s) ? 'off' : HEALTH_TONE[level]
+}
 
 /** Fecha con "hace …" al lado. */
 function When(props: { d: Date | null | undefined }) {
   if (!props.d) return <span class="muted">nunca</span>
-  return <span>{formatDate(props.d)} <span class="muted">({ago(props.d)})</span></span>
+  return <span>{formatDate(props.d)} <span class="muted">(<Ago d={props.d} />)</span></span>
 }
 
-/** Etiqueta del estado de la sincronización (lista de Sincronización). */
-export function HealthTag(props: { s: SyncServiceSettings }) {
+/** Estado de la sincronización con el último ciclo (listas de Clientes y Sincronización). */
+export function HealthState(props: { s: SyncServiceSettings }) {
   const { level, reason } = healthLevel(props.s)
-  if (level === 'none') return <span class="muted" title={reason}>{HEALTH_LABEL.none}</span>
-  const h = props.s.health!
+  const last = props.s.health?.lastRunAt
   return (
-    <span title={reason}>
-      <span class={`tag ${HEALTH_TAG[level]}`}>{HEALTH_LABEL[level]}</span>
-      {h.lastRunAt && <div class="muted">último ciclo {ago(h.lastRunAt)}</div>}
-    </span>
+    <>
+      <State tone={healthTone(props.s)} title={reason}>{HEALTH_LABEL[level]}</State>
+      {last && level !== 'inactive' && <span class="sub">último ciclo <Ago d={last} /></span>}
+    </>
   )
 }
 
@@ -28,23 +41,24 @@ function VerificationBox(props: { v: SyncVerification | null }) {
   const blocked = rows.filter((t) => t.blocked > 0)
   return (
     <>
-      <h3>Verificación con MongoDB</h3>
+      <h2>Verificación con MongoDB</h2>
       {!v ? (
         <p class="muted">El servicio no la envía (versión anterior a 1.9.0).</p>
       ) : (
         <>
-          <p class="muted">Cada ciclo compara los registros de MariaDB con los de MongoDB: envía los que faltan y borra los que
+          <p class="muted">Última revisión completa: <When d={v.lastFullAt} />.</p>
+          <Help title="¿Qué revisa?"><p>Cada ciclo compara los registros de MariaDB con los de MongoDB: envía los que faltan y borra los que
             sobran. Cada noche (y tras <i>Reconstruir copia</i>) compara también los campos y corrige los distintos, sin tocar
-            los que agrega el agente (<code>images</code>, <code>emoji</code>…). Última revisión completa: <When d={v.lastFullAt} />.</p>
+            los que agrega el agente (<code>images</code>, <code>emoji</code>…).</p></Help>
           {blocked.length > 0 && <div class="msg warn">Sobrantes retenidos por seguridad en{' '}
             {blocked.map((t) => `${t.table} (${t.blocked})`).join(', ')}: son demasiados para borrarlos solos. Revise que la URI
             y la base de MariaDB sean las correctas. Si lo son y esos documentos deben irse, hay que borrarlos a mano en MongoDB
             (<i>Reconstruir copia</i> respeta el mismo tope).</div>}
           {rows.length === 0 ? (
-            <p><span class="tag ok">sin desfases</span> <span class="muted">desde que inició el servicio.</span></p>
+            <p><State tone="ok">sin desfases</State> <span class="muted">desde que inició el servicio.</span></p>
           ) : (
             <table>
-              <thead><tr><th>Tabla</th><th>Última corrección</th><th>Faltaban</th><th>Sobraban</th><th>Corregidos</th><th>Retenidos</th></tr></thead>
+              <thead><tr><th>Tabla</th><th>Última corrección</th><th class="num">Faltaban</th><th class="num">Sobraban</th><th class="num">Corregidos</th><th class="num">Retenidos</th></tr></thead>
               <tbody>
                 {rows.map((t) => (
                   <tr>
@@ -63,7 +77,7 @@ function VerificationBox(props: { v: SyncVerification | null }) {
   )
 }
 
-/** Sección "Sincronización de datos" de la página del cliente. */
+/** Estado de la sincronización en la página del cliente: primero el resumen, después las tablas y los datos técnicos. */
 export function SyncHealthBox(props: {
   s: SyncServiceSettings
   mongo: { heartbeat: MongoHeartbeat | null } | { error: string } | null
@@ -72,86 +86,104 @@ export function SyncHealthBox(props: {
   const h = s.health
   const { level, reason } = healthLevel(s)
   const failed = h?.tables.filter((t) => t.error) ?? []
+  // Las tablas con error van primero
+  const tables = [...failed, ...(h?.tables.filter((t) => !t.error) ?? [])]
   const skewMin = h ? Math.round(h.clockSkewMs / 60000) : 0
   return (
-    <div class="box">
-      <p><span class={`tag ${HEALTH_TAG[level]}`}>{HEALTH_LABEL[level]}</span>{' '}
+    <>
+      <Banner tone={healthTone(s)} title={HEALTH_TITLE[level]}>
         {level === 'error'
-          ? <b>{failed.length > 0 && !h?.error ? `Fallan ${failed.length} tabla(s); las demás se copian.` : 'El ciclo no pudo ejecutarse.'}</b>
-          : <span class="muted">{reason}</span>}</p>
+          ? failed.length > 0 && !h?.error
+            ? `${failed.length === 1 ? 'Falla 1 tabla' : `Fallan ${failed.length} tablas`} (${failed.map((t) => t.table).join(', ')}); las demás se copian.`
+            : 'El ciclo no pudo ejecutarse.'
+          : reason || (h?.lastRunAt ? <>El último ciclo terminó sin errores <Ago d={h.lastRunAt} />.</> : '')}
+      </Banner>
       {h?.error && <div class="msg err"><pre>{h.error}</pre></div>}
 
-      <dl class="facts">
-        <dt>Último contacto del servicio</dt>
-        <dd>{s.lastContact?.source === 'service'
-          ? <><When d={s.lastContact.at} /> <span class="muted">· consulta cada minuto</span></>
-          : <span class="muted">{s.lastContact ? `solo el Launcher (${formatDate(s.lastContact.at)})` : 'nunca'}</span>}</dd>
+      <div class="stats">
+        <Stat text icon="monitor" label="Servicio en línea"
+          value={<Ago d={s.lastContact?.source === 'service' ? s.lastContact.at : null} none="Nunca" />}
+          hint={s.lastContact && s.lastContact.source !== 'service' ? <>Solo el Launcher: <Ago d={s.lastContact.at} /></> : 'Consulta cada minuto'} />
         {h && (
           <>
-            <dt>Último ciclo</dt>
-            <dd><When d={h.lastRunAt} />{h.lastDurationMs !== null && <span class="muted"> · {(h.lastDurationMs / 1000).toFixed(1)} s</span>}</dd>
-            <dt>Último ciclo sin errores</dt><dd><When d={h.lastOkAt} /></dd>
-            <dt>Último error</dt>
-            <dd><When d={h.lastErrorAt} />{h.consecutiveFailures > 0 && <> · <b>{h.consecutiveFailures} ciclo(s) seguidos con error</b></>}</dd>
-            <dt>Últimos cambios enviados</dt>
-            <dd>{h.lastChanges ? <><When d={h.lastChangeAt} /><div class="muted">{h.lastChanges}</div></> : <span class="muted">ninguno desde que inició</span>}</dd>
-            <dt>Origen → destino</dt>
-            <dd>{h.target
-              ? <>MariaDB <code>{h.target.mariaUser}@{h.target.mariaHost}/{h.target.mariaDb}</code> → MongoDB{' '}
-                  <code>{h.target.mongoHost || '?'}/{h.target.mongoDb}</code>{h.target.webhook ? ' · con webhook' : ''}</>
-              : <span class="muted">—</span>}</dd>
-            <dt>Servicio</dt>
-            <dd>{h.serviceVersion} en <b>{h.machine}</b> <span class="muted">· cron <code>{h.cron}</code> · iniciado {formatDate(h.startedAt)}
-              · estado recibido {ago(h.receivedAt)}</span></dd>
+            <Stat text icon="sync" label="Último ciclo" value={<Ago d={h.lastRunAt} none="Nunca" />}
+              hint={h.lastDurationMs !== null ? `Duró ${(h.lastDurationMs / 1000).toFixed(1)} s` : undefined} />
+            <Stat text icon="check" label="Último ciclo sin errores" value={<Ago d={h.lastOkAt} none="Nunca" />} tone={h.consecutiveFailures > 0 ? 'err' : undefined}
+              hint={h.consecutiveFailures > 0 ? `${formatInt(h.consecutiveFailures)} ciclos seguidos con error` : h.lastErrorAt ? <>Último error: <Ago d={h.lastErrorAt} /></> : 'Sin errores registrados'} />
+            <Stat text icon="history" label="Últimos cambios enviados" value={<Ago d={h.lastChangeAt} none="Ninguno" />} hint={h.lastChanges ?? 'Desde que inició el servicio'} />
           </>
         )}
-      </dl>
+      </div>
+
       {h && Math.abs(skewMin) >= 2 && <div class="msg warn">El reloj del equipo está desfasado {Math.abs(skewMin)} min
         ({skewMin > 0 ? 'atrasado' : 'adelantado'}). Las fechas de arriba ya están corregidas, pero un reloj desfasado puede
         hacer que no se copien al instante los cambios de las órdenes de UPK Web.</div>}
       {h?.watcherError && <div class="msg warn">No se pudieron revisar las órdenes de UPK Web: {h.watcherError}</div>}
       {h && h.warnings.length > 0 && <div class="msg warn">Avisos del último ciclo:<ul>{h.warnings.map((w) => <li>{w}</li>)}</ul></div>}
 
-      {h && h.tables.length > 0 && (
-        <table>
-          <thead><tr><th>Tabla</th><th>Filas</th><th>Enviados</th><th>Borrados</th><th>ms</th><th>Error</th></tr></thead>
-          <tbody>
-            {h.tables.map((t) => (
-              <tr>
-                <td><code>{t.table}</code></td>
-                <td class="num">{t.rows ?? '—'}</td><td class="num">{t.upserts}</td><td class="num">{t.deletes}</td><td class="num">{t.ms}</td>
-                <td>{t.error ? <span class="tag failed" title={t.error}>error</span> : <span class="muted">—</span>}
-                  {t.error && <pre class="muted">{t.error}</pre>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {h && tables.length > 0 && (
+        <>
+          <h2>Tablas del último ciclo</h2>
+          <table>
+            <thead><tr><th>Tabla</th><th>Estado</th><th class="num">Filas</th><th class="num">Enviados</th><th class="num">Borrados</th><th class="num">Tiempo</th></tr></thead>
+            <tbody>
+              {tables.map((t) => (
+                <tr>
+                  <td><b>{t.table}</b></td>
+                  <td>{t.error ? <><State tone="err">error</State><pre class="muted small">{t.error}</pre></> : <State tone="ok">copiada</State>}</td>
+                  <td class="num">{t.rows === null ? '—' : formatInt(t.rows)}</td>
+                  <td class={`num ${t.upserts ? '' : 'muted'}`}>{formatInt(t.upserts)}</td>
+                  <td class={`num ${t.deletes ? '' : 'muted'}`}>{formatInt(t.deletes)}</td>
+                  <td class="num muted">{formatInt(t.ms)} ms</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
 
       {h && <VerificationBox v={h.verification} />}
 
-      <h3>Latido en la base MongoDB del cliente</h3>
-      <p class="muted">Lo escribe el servicio en <code>heartbeats</code> al terminar cada ciclo (también las versiones anteriores
-        a 1.8.0). Si el servicio no logra conectarse a MongoDB, no se actualiza.</p>
-      {!props.mongo && <p class="muted">Sin URI de MongoDB guardada: no se puede leer.</p>}
-      {props.mongo && 'error' in props.mongo && <div class="msg warn">No se pudo leer desde este servidor: {props.mongo.error}</div>}
-      {props.mongo && 'heartbeat' in props.mongo && !props.mongo.heartbeat
-        && <div class="msg warn">La base no tiene latido: el servicio nunca terminó un ciclo contra esta base (¿otra URI o base?).</div>}
-      {props.mongo && 'heartbeat' in props.mongo && props.mongo.heartbeat && (() => {
-        // Un ciclo sin errores borra lastError: si está, es el del último ciclo
-        const b = props.mongo.heartbeat
-        return (
-          <dl class="facts">
-            <dt>Última sincronización</dt><dd><When d={b.lastSyncAt} /></dd>
-            <dt>Error del último ciclo</dt>
-            <dd>{b.lastError
-              ? <><When d={b.lastErrorAt} /> <span class="tag failed">vigente</span><pre>{b.lastError}</pre></>
-              : <span class="muted">ninguno</span>}</dd>
-            {b.failedTables.length > 0 && <><dt>Tablas con error</dt><dd>{b.failedTables.join(', ')}</dd></>}
-            <dt>Equipo</dt><dd>{b.machine ?? '?'} <span class="muted">· servicio {b.version ?? '?'}</span></dd>
-          </dl>
-        )
-      })()}
-    </div>
+      <h2>Datos técnicos</h2>
+      {h && (
+        <details class="fold">
+          <summary>Origen, destino y versión del servicio</summary>
+          <div><dl class="facts">
+            <dt>Origen (MariaDB)</dt><dd>{h.target ? <code>{h.target.mariaUser}@{h.target.mariaHost}/{h.target.mariaDb}</code> : '—'}</dd>
+            <dt>Destino (MongoDB)</dt><dd>{h.target ? <><code>{h.target.mongoHost || '?'}/{h.target.mongoDb}</code>{h.target.webhook ? ' · con webhook' : ''}</> : '—'}</dd>
+            <dt>Servicio</dt><dd>{h.serviceVersion} en <b>{h.machine}</b> <span class="muted">· iniciado {formatDate(h.startedAt)}</span></dd>
+            <dt>Frecuencia (cron)</dt><dd><code>{h.cron}</code></dd>
+            <dt>Último error</dt><dd><When d={h.lastErrorAt} /></dd>
+            <dt>Estado recibido</dt><dd><When d={h.receivedAt} /></dd>
+          </dl></div>
+        </details>
+      )}
+      <details class="fold" open={!!props.mongo && ('error' in props.mongo || !props.mongo.heartbeat || !!props.mongo.heartbeat.lastError)}>
+        <summary>Latido en la base MongoDB del cliente</summary>
+        <div>
+          <p class="muted">Lo escribe el servicio en <code>heartbeats</code> al terminar cada ciclo (también las versiones anteriores
+            a 1.8.0). Si el servicio no logra conectarse a MongoDB, no se actualiza.</p>
+          {!props.mongo && <p class="muted">Sin URI de MongoDB guardada: no se puede leer.</p>}
+          {props.mongo && 'error' in props.mongo && <div class="msg warn">No se pudo leer desde este servidor: {props.mongo.error}</div>}
+          {props.mongo && 'heartbeat' in props.mongo && !props.mongo.heartbeat
+            && <div class="msg warn">La base no tiene latido: el servicio nunca terminó un ciclo contra esta base (¿otra URI o base?).</div>}
+          {props.mongo && 'heartbeat' in props.mongo && props.mongo.heartbeat && (() => {
+            // Un ciclo sin errores borra lastError: si está, es el del último ciclo
+            const b = props.mongo.heartbeat
+            return (
+              <dl class="facts">
+                <dt>Última sincronización</dt><dd><When d={b.lastSyncAt} /></dd>
+                <dt>Error del último ciclo</dt>
+                <dd>{b.lastError
+                  ? <><When d={b.lastErrorAt} /> <span class="tag failed">vigente</span><pre>{b.lastError}</pre></>
+                  : <span class="muted">ninguno</span>}</dd>
+                {b.failedTables.length > 0 && <><dt>Tablas con error</dt><dd>{b.failedTables.join(', ')}</dd></>}
+                <dt>Equipo</dt><dd>{b.machine ?? '?'} <span class="muted">· servicio {b.version ?? '?'}</span></dd>
+              </dl>
+            )
+          })()}
+        </div>
+      </details>
+    </>
   )
 }

@@ -2,15 +2,13 @@ import { Hono, type Context } from 'hono'
 import { generateToken, hashToken } from '../lib/auth.js'
 import { apiTokens, audit, auditLog, clients, reports, versions, REPORT_RESULTS } from '../lib/db.js'
 import { compareVersions } from '../lib/version.js'
+import { AUDIT_AREA, AUDIT_LABEL, RESULT_LABEL } from './labels.js'
 import { Layout, formatDate } from './layout.js'
+import { clientHref } from './clientHeader.js'
+import { Ago, FilterBar, Meter, PageHead, formatDay, formatInt, formatTime } from './ui.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
 export const miscPages = new Hono<PanelEnv>()
-
-const RESULT_LABEL: Record<string, string> = {
-  updated: 'actualizado', cancelled: 'cancelado', failed: 'fallido',
-  reverted: 'revertido', skipped: 'omitido', postponed: 'pospuesto',
-}
 
 // ---------- Historial de versiones globales ----------
 miscPages.get('/global', async (c) => {
@@ -22,22 +20,22 @@ miscPages.get('/global', async (c) => {
   const byVersion = new Map(installed.map((x) => [x._id, x.ids]))
   return c.html(
     <Layout title="Historial global" username={c.get('username')} active="/panel/global">
-      <h1>Historial de versiones globales</h1>
-      <p class="muted">Versiones marcadas como "global" (la versión general de la app). La más reciente es la última global.</p>
-      <table>
-        <thead><tr><th>Versión</th><th>Estado</th><th>Subida</th><th>Asignada a</th><th>La tienen instalada</th><th>Notas</th></tr></thead>
+      <PageHead title="Historial de versiones globales" sub="Versiones generales de la app (marcadas como «global»), de la más nueva a la más antigua." />
+      <table class="stack">
+        <thead><tr><th>Versión</th><th>Notas</th><th>Estado</th><th>Ya la tienen</th><th>Subida</th></tr></thead>
         <tbody>
-          {list.length === 0 && <tr><td colspan={6} class="muted">Aún no hay versiones globales.</td></tr>}
+          {list.length === 0 && <tr><td colspan={5} class="empty">Aún no hay versiones globales.</td></tr>}
           {list.map((v, i) => {
             const have = (byVersion.get(v.number) ?? []).filter((id) => v.clientIds.includes(id))
             return (
-              <tr>
+              <tr data-href={`/panel/versions/${v._id}`}>
                 <td><a href={`/panel/versions/${v._id}`}><b>{v.number}</b></a> {i === 0 && <span class="tag global">última global</span>}</td>
+                <td class="muted">{v.notes.split('\n')[0].slice(0, 90)}</td>
                 <td><span class={`tag ${v.state}`}>{v.state === 'published' ? 'publicada' : v.state === 'draft' ? 'borrador' : 'retirada'}</span></td>
-                <td>{formatDate(v.createdAt)}</td>
-                <td>{v.clientIds.length} cliente(s)</td>
-                <td>{have.length} {have.length > 0 && <span class="muted">({have.join(', ')})</span>}</td>
-                <td class="muted">{v.notes.split('\n')[0].slice(0, 80)}</td>
+                <td title={have.join(', ')}>{v.clientIds.length === 0 ? <span class="muted">sin asignar</span> : (
+                  <div class="metercell"><span>{have.length} de {v.clientIds.length}</span>
+                    <Meter value={have.length} max={v.clientIds.length} label={`${have.length} de ${v.clientIds.length} clientes`} /></div>)}</td>
+                <td><Ago d={v.createdAt} /></td>
               </tr>
             )
           })}
@@ -50,35 +48,54 @@ miscPages.get('/global', async (c) => {
 // ---------- Reportes ----------
 miscPages.get('/reports', async (c) => {
   const clientId = query(c, 'clientId')
-  const result = query(c, 'result')
-  const filter: Record<string, string> = {}
-  if (clientId) filter.clientId = clientId
-  if (result) filter.result = result
-  const list = await reports().find(filter).sort({ createdAt: -1 }).limit(300).toArray()
-  const ids = (await clients().find({}, { projection: { clientId: 1 } }).sort({ clientId: 1 }).toArray()).map((x) => x.clientId)
+  const result = REPORT_RESULTS.find((r) => r === query(c, 'result'))
+  const base: Record<string, string> = clientId ? { clientId } : {}
+  const [list, counted, registered] = await Promise.all([
+    reports().find(result ? { ...base, result } : base).sort({ createdAt: -1 }).limit(300).toArray(),
+    reports().aggregate<{ _id: string; n: number }>([{ $match: base }, { $group: { _id: '$result', n: { $sum: 1 } } }]).toArray(),
+    clients().find({}, { projection: { clientId: 1, name: 1 } }).sort({ clientId: 1 }).toArray(),
+  ])
+  const counts = new Map(counted.map((x) => [x._id, x.n]))
+  const total = counted.reduce((n, x) => n + x.n, 0)
+  const names = new Map(registered.map((x) => [x.clientId, x.name || x.clientId]))
+  const link = (r?: string) => {
+    const p = new URLSearchParams({ ...base, ...(r ? { result: r } : {}) }).toString()
+    return `/panel/reports${p ? `?${p}` : ''}`
+  }
   return c.html(
     <Layout title="Reportes" username={c.get('username')} active="/panel/reports">
-      <h1>Reportes de actualización</h1>
-      <form method="get" class="actions" style="margin-bottom:12px">
-        <select name="clientId"><option value="">Todos los clientes</option>
-          {ids.map((id) => <option value={id} selected={id === clientId}>{id}</option>)}</select>
-        <select name="result"><option value="">Todos los resultados</option>
-          {REPORT_RESULTS.map((r) => <option value={r} selected={r === result}>{RESULT_LABEL[r]}</option>)}</select>
-        <button>Filtrar</button>
-        <span class="muted">Últimos 300 · se guardan 180 días</span>
-      </form>
-      <table>
-        <thead><tr><th>Fecha</th><th>Cliente</th><th>Equipo</th><th>Versión</th><th>Resultado</th><th>Detalle</th></tr></thead>
+      <PageHead title="Reportes de actualización" sub="Qué pasó en cada equipo al actualizar la app o el Launcher. Se guardan 180 días; se muestran los últimos 300." />
+      <div class="toolbar">
+        <form method="get" class="actions">
+          {result && <input type="hidden" name="result" value={result} />}
+          <select name="clientId" aria-label="Cliente" onchange="this.form.submit()"><option value="">Todos los clientes</option>
+            {registered.map((x) => <option value={x.clientId} selected={x.clientId === clientId}>{x.name || x.clientId}</option>)}</select>
+          <noscript><button>Filtrar</button></noscript>
+        </form>
+        <a class={`chip${result ? '' : ' active'}`} href={link()}>Todos <span class="n">{formatInt(total)}</span></a>
+        {REPORT_RESULTS.filter((r) => counts.has(r) || r === result).map((r) => (
+          <a class={`chip${r === result ? ' active' : ''}`} href={link(r)}>{RESULT_LABEL[r].replace(/^./, (x) => x.toUpperCase())} <span class="n">{formatInt(counts.get(r) ?? 0)}</span></a>
+        ))}
+      </div>
+      <table class="stack">
+        <thead><tr><th>Cliente</th><th>Resultado</th><th>Versión</th><th>Detalle</th><th>Hora</th></tr></thead>
         <tbody>
-          {list.length === 0 && <tr><td colspan={6} class="muted">Sin reportes.</td></tr>}
-          {list.map((r) => (
-            <tr>
-              <td>{formatDate(r.createdAt)}</td><td>{r.clientId}</td><td>{r.machine}</td>
-              <td>{r.component === 'launcher' && <span class="tag global">Launcher</span>}{r.fromVersion} → {r.toVersion}</td>
-              <td><span class={`tag ${r.result}`}>{RESULT_LABEL[r.result] ?? r.result}</span></td>
-              <td class="muted">{r.detail}</td>
-            </tr>
-          ))}
+          {list.length === 0 && <tr><td colspan={5} class="empty">Sin reportes.</td></tr>}
+          {list.map((r, i) => {
+            const day = formatDay(r.createdAt)
+            return (
+              <>
+                {(i === 0 || formatDay(list[i - 1].createdAt) !== day) && <tr class="day"><td colspan={5}>{day}</td></tr>}
+                <tr>
+                  <td><a class="name" href={clientHref(r.clientId)}>{names.get(r.clientId) ?? r.clientId}</a><span class="sub">{r.machine}</span></td>
+                  <td><span class={`tag ${r.result}`}>{RESULT_LABEL[r.result] ?? r.result}</span></td>
+                  <td>{r.fromVersion} → <b>{r.toVersion}</b> {r.component === 'launcher' && <span class="tag global">Launcher</span>}</td>
+                  <td class="muted">{r.detail || '—'}</td>
+                  <td class="muted nowrap">{formatTime(r.createdAt)}</td>
+                </tr>
+              </>
+            )
+          })}
         </tbody>
       </table>
     </Layout>,
@@ -88,13 +105,25 @@ miscPages.get('/reports', async (c) => {
 // ---------- Auditoría ----------
 miscPages.get('/audit', async (c) => {
   const list = await auditLog().find().sort({ createdAt: -1 }).limit(300).toArray()
+  const area = (action: string) => action.split('.')[0]
+  const areaLabel = (action: string) => AUDIT_AREA[area(action)] ?? area(action)
+  const areas = new Map<string, number>()
+  for (const a of list) areas.set(areaLabel(a.action), (areas.get(areaLabel(a.action)) ?? 0) + 1)
+  const flag = (label: string) => label.replace(/\s+/g, '-')
   return c.html(
     <Layout title="Auditoría" username={c.get('username')} active="/panel/audit">
-      <h1>Auditoría</h1>
-      <table>
-        <thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Detalle</th></tr></thead>
+      <PageHead title="Auditoría" sub="Quién hizo qué en el panel. Se muestran los últimos 300 cambios." />
+      <FilterBar table="#audit" placeholder="Buscar acción, cliente o usuario"
+        flags={[['', 'Todo', list.length], ...[...areas.entries()].sort((a, b) => b[1] - a[1]).map(([label, n]): [string, string, number] => [flag(label), label, n])]} />
+      <table id="audit" class="stack">
+        <thead><tr><th>Acción</th><th>Detalle</th><th>Usuario</th><th>Fecha</th></tr></thead>
         <tbody>
-          {list.map((a) => <tr><td>{formatDate(a.createdAt)}</td><td>{a.username}</td><td><code>{a.action}</code></td><td class="muted">{a.detail}</td></tr>)}
+          {list.length === 0 && <tr data-static><td colspan={4} class="empty">Sin registros.</td></tr>}
+          {list.map((a) => (
+            <tr data-flags={flag(areaLabel(a.action))} data-search={a.action}>
+              <td><b title={a.action}>{AUDIT_LABEL[a.action] ?? a.action}</b><span class="sub">{areaLabel(a.action)}</span></td>
+              <td class="muted" style="overflow-wrap:anywhere">{a.detail || '—'}</td><td>{a.username}</td><td><Ago d={a.createdAt} /></td></tr>
+          ))}
         </tbody>
       </table>
     </Layout>,
@@ -106,22 +135,21 @@ async function tokensPage(c: Context<PanelEnv>, created?: { name: string; token:
   const list = await apiTokens().find().sort({ createdAt: -1 }).toArray()
   return c.html(
     <Layout title="Tokens" username={c.get('username')} active="/panel/tokens" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <h1>Tokens de publicación</h1>
-      <p class="muted">Los usa <code>Firmador publicar</code> (variable <code>UPK_TOKEN</code>). Trátelos como contraseñas.</p>
+      <PageHead title="Tokens de publicación" sub={<>Los usa <code>Firmador publicar</code> (variable <code>UPK_TOKEN</code>). Trátelos como contraseñas.</>} />
       {created && (
         <div class="box" style="margin-bottom:14px">
           <b>Token "{created.name}" creado.</b> Cópielo ahora: no se volverá a mostrar.
           <pre style="margin-top:8px"><code>{created.token}</code></pre>
         </div>
       )}
-      <table>
+      <table class="stack">
         <thead><tr><th>Nombre</th><th>Creado</th><th>Último uso</th><th>Estado</th><th></th></tr></thead>
         <tbody>
           {list.map((t) => (
             <tr>
-              <td>{t.name}</td><td>{formatDate(t.createdAt)} <span class="muted">por {t.createdBy}</span></td><td>{formatDate(t.lastUsedAt)}</td>
+              <td><b>{t.name}</b></td><td>{formatDate(t.createdAt)}<span class="sub">por {t.createdBy}</span></td><td><Ago d={t.lastUsedAt} none="nunca" /></td>
               <td>{t.revoked ? <span class="tag retired">revocado</span> : <span class="tag published">activo</span>}</td>
-              <td>{!t.revoked && (
+              <td class="end">{!t.revoked && (
                 <form class="inline" method="post" action={`/panel/tokens/${t._id}/revoke`} onsubmit="return confirm('¿Revocar este token?')">
                   <button class="danger">Revocar</button>
                 </form>)}</td>
@@ -129,7 +157,7 @@ async function tokensPage(c: Context<PanelEnv>, created?: { name: string; token:
           ))}
         </tbody>
       </table>
-      <form method="post" action="/panel/tokens" class="actions">
+      <form method="post" action="/panel/tokens" class="actions box">
         <input name="name" placeholder="Nombre (ej.: PC de desarrollo)" required size={30} />
         <button class="primary">Crear token</button>
       </form>

@@ -5,6 +5,8 @@ import {
   clientVersionKinds, parseClientIds, registerVersion, validateTargets, ValidationError,
 } from '../lib/releases.js'
 import { compareVersions } from '../lib/version.js'
+import { Ago, FilterBar, Help, Icon, Meter, PageHead, Stat, formatInt } from './ui.js'
+import { clientHref } from './clientHeader.js'
 import { ClientPicker, Layout, formatDate, formatSize } from './layout.js'
 import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 
@@ -29,43 +31,53 @@ versionsPages.get('/', async (c) => {
   const list = (await versions().find(clientFilter ? { clientIds: clientFilter } : {}).toArray())
     .sort((a, b) => compareVersions(b.number, a.number) || b.createdAt.getTime() - a.createdAt.getTime())
   const statuses = new Map(await Promise.all(list.map(async (v) => [String(v._id), await fileStatus(v.path, v.size)] as const)))
-  const clientIds = (await clients().find({}, { projection: { clientId: 1 } }).sort({ clientId: 1 }).toArray()).map((x) => x.clientId)
+  const registered = await clients().find({}, { projection: { clientId: 1, name: 1, lastVersion: 1 } }).sort({ clientId: 1 }).toArray()
+  const installed = new Map(registered.map((x) => [x.clientId, x.lastVersion]))
+  const count = (state: string) => list.filter((v) => v.state === state).length
   return c.html(
     <Layout title="Versiones" username={c.get('username')} active="/panel/versions" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <div class="actions" style="justify-content:space-between">
-        <h1>Versiones</h1>
-        <a href="/panel/versions/new"><button class="primary">Subir versión</button></a>
-      </div>
-      <p class="muted">Cada versión existe <b>solo para los clientes asignados</b>: un cliente recibe la mayor versión
-        publicada que tenga asignada. Las obligatorias se descargan sin preguntar.</p>
-      <form method="get" class="actions" style="margin-bottom:10px">
-        <select name="clientId"><option value="">Todos los clientes</option>
-          {clientIds.map((id) => <option value={id} selected={id === clientFilter}>{id}</option>)}</select>
-        <button>Filtrar</button>
-      </form>
-      <table>
-        <thead><tr><th>Versión</th><th>Estado</th><th>Clientes</th><th>Tamaño</th><th>Publicada</th><th></th></tr></thead>
+      <PageHead title="Versiones" sub="Cada versión existe solo para los clientes asignados.">
+        <a class="btn primary" href="/panel/versions/new"><Icon name="plus" />Subir versión</a>
+      </PageHead>
+      <FilterBar table="#versions" placeholder="Buscar versión, nota o cliente"
+        flags={[['', 'Todas', list.length], ['published', 'Publicadas', count('published')], ['draft', 'Borradores', count('draft')],
+          ['retired', 'Retiradas', count('retired')], ['global', 'Globales', list.filter((v) => v.isGlobal).length]]}>
+        <form method="get" class="actions">
+          <select name="clientId" aria-label="Cliente" onchange="this.form.submit()"><option value="">Todos los clientes</option>
+            {registered.map((x) => <option value={x.clientId} selected={x.clientId === clientFilter}>{x.name || x.clientId}</option>)}</select>
+          <noscript><button>Filtrar</button></noscript>
+        </form>
+      </FilterBar>
+      <table id="versions" class="stack">
+        <thead><tr><th>Versión</th><th>Estado</th><th>Clientes</th><th>Ya la tienen</th><th>Publicada</th></tr></thead>
         <tbody>
-          {list.length === 0 && <tr><td colspan={6} class="muted">No hay versiones.</td></tr>}
-          {list.map((v) => (
-            <tr>
-              <td>
-                <b>{v.number}</b> {v.isGlobal && <span class="tag global">global</span>}
-                <FileProblem status={statuses.get(String(v._id)) ?? 'ok'} />
-                {v.mandatory && <span class="tag mandatory">obligatoria</span>}
-                <div class="muted">{v.notes.split('\n')[0].slice(0, 60)}</div>
-              </td>
-              <td><span class={`tag ${v.state}`}>{STATE_LABEL[v.state]}</span></td>
-              <td style="max-width:360px">
-                {v.clientIds.length === 0 ? <span class="muted">ninguno</span> : v.clientIds.map((id) => <span class="tag">{id}</span>)}
-              </td>
-              <td class="num">{formatSize(v.size)}</td>
-              <td>{formatDate(v.publishedAt)}<div class="muted">por {v.createdBy}</div></td>
-              <td><a href={`/panel/versions/${v._id}`}>Gestionar</a></td>
-            </tr>
-          ))}
+          {list.length === 0 && <tr data-static><td colspan={5} class="empty">No hay versiones.</td></tr>}
+          {list.map((v) => {
+            const have = v.clientIds.filter((id) => installed.get(id) === v.number)
+            return (
+              <tr data-href={`/panel/versions/${v._id}`} data-search={v.clientIds.join(' ')} data-flags={`${v.state}${v.isGlobal ? ' global' : ''}`}>
+                <td>
+                  <a href={`/panel/versions/${v._id}`}><b>{v.number}</b></a> {v.isGlobal && <span class="tag global">global</span>}
+                  <FileProblem status={statuses.get(String(v._id)) ?? 'ok'} />
+                  {v.mandatory && <span class="tag mandatory">obligatoria</span>}
+                  <span class="sub">{v.notes.split('\n')[0].slice(0, 70)}</span>
+                </td>
+                <td><span class={`tag ${v.state}`}>{STATE_LABEL[v.state]}</span></td>
+                <td style="max-width:330px" title={v.clientIds.join(', ')}>
+                  {v.clientIds.length === 0 ? <span class="muted">ninguno</span> : v.clientIds.slice(0, 3).map((id) => <span class="tag">{id}</span>)}
+                  {v.clientIds.length > 3 && <span class="muted">y {v.clientIds.length - 3} más</span>}
+                </td>
+                <td>{v.clientIds.length === 0 ? <span class="muted">—</span> : (
+                  <div class="metercell"><span>{have.length} de {v.clientIds.length}</span>
+                    <Meter value={have.length} max={v.clientIds.length} label={`${have.length} de ${v.clientIds.length} clientes la tienen instalada`} /></div>)}</td>
+                <td><Ago d={v.publishedAt} none="sin publicar" /><span class="sub">por {v.createdBy} · {formatSize(v.size)}</span></td>
+              </tr>
+            )
+          })}
         </tbody>
       </table>
+      <Help title="¿Cuál recibe cada cliente?"><p>Cada versión existe <b>solo para los clientes asignados</b>: un cliente recibe la mayor versión
+        publicada que tenga asignada. Las obligatorias se descargan sin preguntar.</p></Help>
     </Layout>,
   )
 })
@@ -75,10 +87,11 @@ versionsPages.get('/new', async (c) => {
   const { list, kinds } = await allClients()
   return c.html(
     <Layout title="Subir versión" username={c.get('username')} active="/panel/versions" error={query(c, 'error')}>
-      <h1>Subir versión</h1>
-      <p class="muted">Lo normal es publicar desde la PC de desarrollo con <code>Firmador publicar</code>. Desde aquí:
-        el nombre del archivo no importa (se guarda como app.jar). Obtenga la firma con <code>java -cp Launcher.jar com.upksoft.launcher.tools.Firmador firmar app.jar private_key.b64</code>
-        (imprime <code>sha256</code> y <code>firma</code>).</p>
+      <p class="crumbs"><a href="/panel/versions">Versiones</a> › Subir</p>
+      <PageHead title="Subir versión" sub="Lo normal es publicar desde la PC de desarrollo con «Firmador publicar»." />
+      <Help title="¿De dónde saco la firma?"><p>El nombre del archivo no importa (se guarda como app.jar). Obtenga la firma con{' '}
+        <code>java -cp Launcher.jar com.upksoft.launcher.tools.Firmador firmar app.jar private_key.b64</code>, que imprime
+        {' '}<code>sha256</code> y <code>firma</code>.</p></Help>
       <form class="grid box" method="post" action="/panel/versions/new" enctype="multipart/form-data" data-confirm-clients>
         <label>Versión</label><input name="version" placeholder="1.5.0 o 1.5.0-cliente" required maxlength={40} pattern="\d+(\.\d+){1,3}(-[A-Za-z0-9]+)*" />
         <label>Firma (Base64)</label><textarea name="signature" rows={3} required></textarea>
@@ -117,20 +130,14 @@ versionsPages.get('/:id', async (c) => {
   const status = await fileStatus(v.path, v.size)
   const { list, kinds } = await allClients()
   const base = `/panel/versions/${v._id}`
+  const have = list.filter((x) => v.clientIds.includes(x.clientId) && x.lastVersion === v.number).map((x) => x.clientId)
+  const missing = v.clientIds.filter((id) => !have.includes(id))
   return c.html(
     <Layout title={`Versión ${v.number}`} username={c.get('username')} active="/panel/versions" ok={query(c, 'ok')} error={query(c, 'error')}>
-      <p><a href="/panel/versions">← Versiones</a></p>
-      <h1>Versión {v.number} <span class={`tag ${v.state}`}>{STATE_LABEL[v.state]}</span>
-        {v.isGlobal && <span class="tag global">global</span>}{v.mandatory && <span class="tag mandatory">obligatoria</span>}</h1>
-      {status !== 'ok' && (
-        <div class="msg err">El archivo de esta versión {status === 'missing' ? 'no está' : 'está dañado'} en el disco del
-          servidor: los clientes reciben error 500 al descargarla. Suele pasar si <code>DATA_DIR</code> no está en un volumen
-          persistente y se redesplegó. Retírela y vuelva a subirla.</div>
-      )}
-      <p class="muted">{formatSize(v.size)} · SHA-256 <code>{v.sha256}</code><br />
-        Subida {formatDate(v.createdAt)} por {v.createdBy} · Publicada {formatDate(v.publishedAt)}</p>
-
-      <div class="actions" style="margin-bottom:16px">
+      <p class="crumbs"><a href="/panel/versions">Versiones</a> › {v.number}</p>
+      <PageHead title={<>Versión {v.number} <span class={`tag ${v.state}`}>{STATE_LABEL[v.state]}</span>
+        {v.isGlobal && <span class="tag global">global</span>}{v.mandatory && <span class="tag mandatory">obligatoria</span>}</>}
+        sub={v.notes.split('\n')[0].slice(0, 160)}>
         {v.state !== 'published'
           ? <form class="inline" method="post" action={`${base}/state`}
               onsubmit={`return confirm('¿Publicar ${v.number} SOLO para: ${v.clientIds.join(', ')}?')`}>
@@ -146,7 +153,21 @@ versionsPages.get('/:id', async (c) => {
               onsubmit={`return confirm('¿Retirar y eliminar ${v.number}? Dejará de ofrecerse a ${v.clientIds.length} cliente(s) y se borrará su archivo. No se puede deshacer.')`}>
               <input type="hidden" name="retire" value="1" />
               <button class="danger">Retirar y eliminar</button></form>}
+      </PageHead>
+      {status !== 'ok' && (
+        <div class="msg err">El archivo de esta versión {status === 'missing' ? 'no está' : 'está dañado'} en el disco del
+          servidor: los clientes reciben error 500 al descargarla. Suele pasar si <code>DATA_DIR</code> no está en un volumen
+          persistente y se redesplegó. Retírela y vuelva a subirla.</div>
+      )}
+      <div class="stats">
+        <Stat icon="users" label="Clientes asignados" value={formatInt(v.clientIds.length)} />
+        <Stat icon="check" label="Ya la tienen" value={<>{have.length} <small>de {v.clientIds.length}</small></>} meter={{ value: have.length, max: v.clientIds.length }} />
+        <Stat text icon="clock" label="Publicada" value={<Ago d={v.publishedAt} none="Sin publicar" />} hint={`Subida ${formatDate(v.createdAt)} por ${v.createdBy}`} />
+        <Stat text icon="package" label="Tamaño" value={formatSize(v.size)} hint={<span title={v.sha256}>SHA-256 {v.sha256.slice(0, 12)}…</span>} />
       </div>
+      {v.state === 'published' && missing.length > 0 && (
+        <p>Faltan por actualizar ({missing.length}): {missing.map((id) => <a class="tag" href={clientHref(id)}>{id}</a>)}</p>
+      )}
 
       <h2>Datos</h2>
       <form class="grid box" method="post" action={`${base}/details`}>
@@ -162,7 +183,7 @@ versionsPages.get('/:id', async (c) => {
       <h2>Clientes que reciben esta versión</h2>
       <form method="post" action={`${base}/clients`} data-confirm-clients {...(v.state === 'published' ? { 'data-published': '' } : {})}>
         <ClientPicker clients={list} kinds={kinds} selected={v.clientIds} />
-        <p><button class="primary">Guardar clientes</button></p>
+        <p style="margin-top:12px"><button class="primary">Guardar clientes</button></p>
       </form>
     </Layout>,
   )
