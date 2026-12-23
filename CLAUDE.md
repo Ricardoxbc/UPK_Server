@@ -199,6 +199,14 @@ la primera vez; UPK Sync no lo crea). En UPK Web, *Más › Catálogo web* tiene
 publica al momento si el catálogo está permitido, sin suspender y encendido; una vez por minuto por negocio
 (`webSettings` _id `catalogPublish`.`manualAt`, límite atómico) y no sube nada si la huella del documento no cambió.
 
+Dominio propio: `clients.catalog.domain` (sin `www`, único parcial; `normalizeDomain`/`domainProblem`), `domainChangedAt` y
+`domainRedirect` (`/c/<slug>` → dominio, 302). Solo soporte, en `/panel/clients/:id/catalog`; cambiar el dominio apaga la
+redirección. `GET …/catalog` los envía (`domain`, `domainRedirect`) y la publicación lleva `domain` (el actual o el que se acaba de
+quitar). UPK Web escribe `domains/<dominio>.json` = `{slug}` y los metadatos `domain`/`redirect` de `catalogs/<slug>.json`; al
+retirarlo comprueba que siga siendo de esa tienda. La página lo resuelve en `UPK_Web/cloudflare/pages/lib/storeHost.js` (ver su
+README › Dominio propio y subdominios). «Aparecer en Google»: `clients.catalog.indexed` (sin dato = no) → `indexed` en la API → metadato
+`index`; solo la portada y los productos, y con dominio propio solo en él.
+
 ## Pedidos del catálogo (`src/lib/catalogOrders.ts` + `src/routes/catalogOrders.ts`)
 El comprador envía «directo a la tienda» a la función de Pages (`/c/<slug>/pedido/enviar`), que verifica Turnstile y
 reenvía a `POST /api/catalog/orders` con `Authorization: Bearer CATALOG_ORDERS_TOKEN` (sin la variable, 404). Mismas

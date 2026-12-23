@@ -17,6 +17,7 @@ import {
 } from './ui.js'
 import { query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
 import { requestCatalogPublishLater } from '../lib/catalogPublisher.js'
+import { setCatalogDomain } from '../lib/catalog.js'
 import { withClientDb } from '../lib/pushNotifications.js'
 import { MAX_WEB_SESSION_LIMIT, parseSessionLimit, webSessionLimit } from '../lib/webSessions.js'
 
@@ -339,7 +340,7 @@ clientsPages.get('/:clientId', async (c) => {
                 <td class="muted">Hasta {plural(webSessionLimit(cl), 'dispositivo')} a la vez</td></tr>
               <tr data-href={catalogHref(clientId)}><td><a href={catalogHref(clientId)}>Catálogo web</a></td>
                 <td>{cl.catalog?.suspendedReason ? <State tone="err">suspendido</State> : cl.catalog?.allowed ? <State tone="ok">habilitado</State> : <State tone="off">sin habilitar</State>}</td>
-                <td class="muted">{cl.catalog?.slug ? <code>/c/{cl.catalog.slug}</code> : 'Sin dirección'}</td></tr>
+                <td class="muted">{cl.catalog?.slug ? <code>{cl.catalog.domain ?? `/c/${cl.catalog.slug}`}</code> : 'Sin dirección'}</td></tr>
               <tr data-href={aiHref(clientId)}><td><a href={aiHref(clientId)}>IA</a></td>
                 <td>{cl.ai?.enabled ? <State tone="ok">activa</State> : <State tone="off">sin activar</State>}</td>
                 <td>{cl.ai ? <div class="metercell"><span class="muted">{formatInt(month?.credits ?? 0)} de {formatInt(cl.ai.monthlyCredits)} créditos</span>
@@ -769,7 +770,7 @@ clientsPages.post('/:clientId/web/:action{revoke|allow}/:browserId', async (c) =
 })
 
 /**
- * Catálogo web del cliente: dirección, mediaId y suspensión. Habilitarlo es la casilla «Catálogo web» de Clientes;
+ * Catálogo web del cliente: dirección, dominio propio, mediaId y suspensión. Habilitarlo es la casilla «Catálogo web» de Clientes;
  * la configuración (marca, productos, pedidos) la hace el negocio en UPK Web.
  */
 clientsPages.get('/:clientId/catalog', async (c) => {
@@ -795,6 +796,36 @@ clientsPages.get('/:clientId/catalog', async (c) => {
             <div class="muted small">Prefijo de sus fotos y su catálogo (<code>mediaId</code>, nunca el cliente.id).</div></dd>
         </dl>
       </div>
+      <form method="post" action={`${base}/domain`} class="box">
+        <h2>Dominio propio</h2>
+        <p class="muted">La tienda se ve en la raíz de su dominio, sin <code>/c/…</code>. Conéctelo primero en Cloudflare (Workers &amp; Pages ›
+          upk-web › Custom domains), también con <code>www</code>: al guardarlo, el negocio ya ve el enlace nuevo en UPK Web.</p>
+        <div class="actions"><input name="domain" value={cat.domain ?? ''} maxlength={120} style="flex:1 1 300px" aria-label="Dominio propio"
+          placeholder="mitienda.com" autocapitalize="none" autocomplete="off" spellcheck={false} />
+          <button class="primary">Guardar dominio</button></div>
+        <p class="muted small">{cat.domain
+          ? <>Desde {formatDate(cat.domainChangedAt ?? null)} · <a href={`https://${cat.domain}`} target="_blank" rel="noopener">abrir {cat.domain}</a>. Para quitarlo, deje el campo vacío.</>
+          : 'Vacío = sin dominio propio.'}{!cat.slug && ' Funcionará cuando el negocio elija la dirección de su catálogo.'}</p>
+      </form>
+      {cat.domain && cat.slug && (
+        <form method="post" action={`${base}/redirect`} class="actions box between"
+          onsubmit={cat.domainRedirect ? undefined : `return confirm('¿Ya abrió ${cat.domain} y funciona? Desde ahora el enlace anterior llevará a ese dominio.')`}>
+          <input type="hidden" name="on" value={cat.domainRedirect ? '0' : '1'} />
+          <span>{cat.domainRedirect
+            ? <><State tone="ok">Redirección encendida</State> <code>/c/{cat.slug}</code> lleva a <code>{cat.domain}</code>.</>
+            : <><State tone="off">Redirección apagada</State> <code>/c/{cat.slug}</code> abre la tienda ahí mismo. Enciéndala cuando el dominio ya esté probado.</>}</span>
+          <button class={cat.domainRedirect ? '' : 'primary'}>{cat.domainRedirect ? 'Apagar redirección' : 'Encender redirección'}</button>
+        </form>
+      )}
+      {cat.slug && (
+        <form method="post" action={`${base}/index`} class="actions box between">
+          <input type="hidden" name="on" value={cat.indexed ? '0' : '1'} />
+          <span>{cat.indexed
+            ? <><State tone="ok">Aparece en Google</State> Se muestran la portada y los productos{cat.domain ? <> de <code>{cat.domain}</code></> : ''}. Google tarda días en agregarla.</>
+            : <><State tone="off">No aparece en Google</State> Solo la ve quien tiene el enlace. Actívelo si el negocio quiere que la encuentren por internet.</>}</span>
+          <button>{cat.indexed ? 'Ocultar de Google' : 'Permitir en Google'}</button>
+        </form>
+      )}
       {cat.suspendedReason ? (
         <form method="post" action={`${base}/resume`} class="actions box between">
           <span>Al quitar la suspensión, el negocio podrá volver a activarlo.</span>
@@ -814,10 +845,54 @@ clientsPages.get('/:clientId/catalog', async (c) => {
 })
 
 /** Pide a UPK Web que actualice la página pública del catálogo (sin esperar la respuesta). */
-async function republishCatalog(clientId: string) {
+async function republishCatalog(clientId: string, retiredDomain?: string | null) {
   const cl = await clients().findOne({ clientId }, { projection: { clientId: 1, catalog: 1 } })
-  if (cl) requestCatalogPublishLater(cl)
+  if (cl) requestCatalogPublishLater(cl, retiredDomain)
 }
+
+/** Dominio propio (vacío = quitarlo). Cambiarlo apaga la redirección hasta probar el nuevo. */
+clientsPages.post('/:clientId/catalog/domain', async (c) => {
+  const clientId = c.req.param('clientId')
+  const form = await c.req.parseBody()
+  const base = catalogHref(clientId)
+  if (!(await clients().findOne({ clientId }, { projection: { _id: 1 } }))) {
+    return redirectWith(c, '/panel/clients', 'error', 'Cliente no encontrado')
+  }
+  const r = await setCatalogDomain(clientId, String(form.domain ?? ''))
+  if (!r.ok) return redirectWith(c, base, 'error', r.message)
+  if (r.domain !== r.previous) await audit(c.get('username'), 'client.catalog.domain', `${clientId}: ${r.previous ?? '-'} → ${r.domain ?? '-'}`)
+  // También sin cambios: sirve para volver a pedir la publicación si la anterior falló
+  await republishCatalog(clientId, r.domain !== r.previous ? r.previous : null)
+  return redirectWith(c, base, 'ok', r.domain
+    ? `Dominio guardado: la tienda se verá en ${r.domain} en un par de minutos, si ya está conectado en Cloudflare.`
+    : 'Dominio quitado: la tienda queda en su dirección de siempre.')
+})
+
+/** Permitir o no que Google y otros buscadores muestren la tienda. */
+clientsPages.post('/:clientId/catalog/index', async (c) => {
+  const clientId = c.req.param('clientId')
+  const on = String((await c.req.parseBody()).on ?? '') === '1'
+  const r = await clients().updateOne({ clientId, 'catalog.slug': { $type: 'string' } }, { $set: { 'catalog.indexed': on } })
+  if (!r.matchedCount) return redirectWith(c, catalogHref(clientId), 'error', 'Este cliente aún no tiene catálogo.')
+  await audit(c.get('username'), 'client.catalog.index', `${clientId}: ${on ? 'permitido' : 'oculto'}`)
+  await republishCatalog(clientId)
+  return redirectWith(c, catalogHref(clientId), 'ok', on
+    ? 'Permitido: Google puede tardar días en mostrar la tienda.'
+    : 'Oculto: Google quitará la tienda cuando la vuelva a visitar (días o semanas).')
+})
+
+/** Interruptor de la redirección de /c/<slug> al dominio propio. */
+clientsPages.post('/:clientId/catalog/redirect', async (c) => {
+  const clientId = c.req.param('clientId')
+  const on = String((await c.req.parseBody()).on ?? '') === '1'
+  const r = await clients().updateOne({ clientId, 'catalog.domain': { $type: 'string' } }, { $set: { 'catalog.domainRedirect': on } })
+  if (!r.matchedCount) return redirectWith(c, catalogHref(clientId), 'error', 'Este cliente no tiene dominio propio.')
+  await audit(c.get('username'), 'client.catalog.redirect', `${clientId}: ${on ? 'encendida' : 'apagada'}`)
+  await republishCatalog(clientId)
+  return redirectWith(c, catalogHref(clientId), 'ok', on
+    ? 'Redirección encendida: el enlace anterior llevará al dominio propio en un par de minutos.'
+    : 'Redirección apagada: el enlace anterior volverá a abrir la tienda ahí mismo en un par de minutos.')
+})
 
 clientsPages.post('/:clientId/catalog/suspend', async (c) => {
   const clientId = c.req.param('clientId')

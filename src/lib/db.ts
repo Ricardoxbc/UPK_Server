@@ -95,6 +95,13 @@ export interface CatalogAccess {
   /** Dirección pública (upk-web.pages.dev/c/<slug>); única entre todos los negocios. La elige el negocio. */
   slug?: string
   slugChangedAt?: Date
+  /** Dominio propio («distribuidoralawaka.com», sin www); único entre todos los negocios. Lo pone soporte en el panel. */
+  domain?: string
+  domainChangedAt?: Date
+  /** upk-web.pages.dev/c/<slug> redirige (302) al dominio propio. Se enciende cuando el dominio ya está probado. */
+  domainRedirect?: boolean
+  /** Google y otros buscadores pueden mostrar la tienda (lo decide soporte). undefined = no. */
+  indexed?: boolean
   /** Suspendido por soporte (con texto = suspendido): el negocio ve el motivo y no puede reactivarlo. */
   suspendedReason?: string | null
   suspendedAt?: Date | null
@@ -545,6 +552,7 @@ async function createIndexes(d: Db): Promise<void> {
   await d.collection('clients').createIndex({ ownerId: 1 })
   await d.collection('clients').createIndex({ mediaId: 1 }, { unique: true, partialFilterExpression: { mediaId: { $type: 'string' } } })
   await d.collection('clients').createIndex({ 'catalog.slug': 1 }, { unique: true, partialFilterExpression: { 'catalog.slug': { $type: 'string' } } })
+  await d.collection('clients').createIndex({ 'catalog.domain': 1 }, { unique: true, partialFilterExpression: { 'catalog.domain': { $type: 'string' } } })
   await d.collection('reports').createIndex({ clientId: 1, createdAt: -1 })
   // Los reportes caducan solos a los 180 días
   await d.collection('reports').createIndex({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 3600 })

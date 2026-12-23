@@ -39,15 +39,16 @@ export function stopCatalogPublisher(): void {
 
 /**
  * Pide a UPK Web que vuelva a publicar (o retire) el catálogo del negocio. Nunca lanza; false si no se pudo.
- * `slug`: la dirección actual, para retirar el archivo aunque el negocio ya no tenga acceso web.
+ * `slug` y `domain`: la dirección y el dominio propio actuales (o el que se acaba de quitar), para retirar sus archivos
+ * aunque el negocio ya no tenga acceso web.
  */
-export async function requestCatalogPublish(clientId: string, slug?: string | null): Promise<boolean> {
+export async function requestCatalogPublish(clientId: string, slug?: string | null, domain?: string | null): Promise<boolean> {
   if (!config.webAppUrl || !config.webApiToken) return false
   try {
     const r = await fetch(`${config.webAppUrl}/api/internal/catalog/publish`, {
       method: 'POST',
       headers: { authorization: `Bearer ${config.webApiToken}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ clientId, slug: slug ?? undefined }),
+      body: JSON.stringify({ clientId, slug: slug ?? undefined, domain: domain ?? undefined }),
       signal: AbortSignal.timeout(60_000),
     })
     if (!r.ok) console.warn(`[catalog] UPK Web respondió ${r.status} al publicar ${clientId}`)
@@ -58,11 +59,11 @@ export async function requestCatalogPublish(clientId: string, slug?: string | nu
   }
 }
 
-/** Igual que requestCatalogPublish pero sin esperar (desde el panel). */
-export function requestCatalogPublishLater(client: Pick<Client, 'clientId' | 'catalog'>): void {
+/** Igual que requestCatalogPublish pero sin esperar (desde el panel). `retiredDomain`: el dominio que se acaba de quitar. */
+export function requestCatalogPublishLater(client: Pick<Client, 'clientId' | 'catalog'>, retiredDomain?: string | null): void {
   if (!client.catalog?.slug) return
   fingerprints.delete(client.clientId)
-  void requestCatalogPublish(client.clientId, client.catalog.slug)
+  void requestCatalogPublish(client.clientId, client.catalog.slug, retiredDomain ?? client.catalog.domain)
 }
 
 async function runCycle(): Promise<void> {
@@ -81,7 +82,7 @@ async function runCycle(): Promise<void> {
       if (fp === null) continue
       const last = fingerprints.get(client.clientId)
       if (last && last.fp === fp && Date.now() - last.at < FULL_REFRESH_MS) continue
-      if (await requestCatalogPublish(client.clientId, client.catalog?.slug)) {
+      if (await requestCatalogPublish(client.clientId, client.catalog?.slug, client.catalog?.domain)) {
         fingerprints.set(client.clientId, { fp, at: Date.now() })
         published++
       }
