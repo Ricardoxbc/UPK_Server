@@ -69,6 +69,7 @@ th{background:var(--surface2);font-weight:600;font-size:13px;color:var(--mut);wh
 thead tr:first-child th:first-child{border-top-left-radius:var(--radius)}thead tr:first-child th:last-child{border-top-right-radius:var(--radius)}
 tbody tr:last-child td:first-child{border-bottom-left-radius:var(--radius)}tbody tr:last-child td:last-child{border-bottom-right-radius:var(--radius)}
 td .muted{font-size:13.5px}td .sub{display:block;color:var(--mut);font-size:13.5px}
+td .parts{max-width:340px}.parts>span{white-space:nowrap}.parts>span:not(:last-child)::after{content:"·";margin:0 1px 0 5px;color:var(--mut)}.parts .warn{color:var(--warn)}.parts .err{color:var(--err)}
 tr.group td{background:var(--surface2)}tr.member td:first-child{padding-left:34px;box-shadow:inset 3px 0 0 var(--track)}
 tr.day td{background:var(--surface2);font-weight:600;font-size:13.5px;padding:7px 14px;color:var(--mut)}
 tr[data-href]{cursor:pointer}

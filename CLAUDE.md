@@ -91,6 +91,8 @@ envían). Reportes con `component: 'launcher'` (no cambian `clients.lastVersion`
 - **Ficha del cliente** (`/panel/clients/:id`): resumen y configuración (activo, acceso web, catálogo, equipos, titular).
   `ClientHeader` pone las mismas pestañas en sus páginas: Resumen · Sincronización · Equipos · UPK Web · Catálogo · IA. La lista de
   *Clientes* ya no se edita por fila.
+- Lista de *Clientes*, columna *Versión*: la app y, debajo, `Components` (Sync · Órdenes · Launcher; en un titular, el rango de sus
+  clientes). En ámbar lo que está por debajo de `ClientStats.wanted`; la de Sync es la que informa el propio servicio (`health.serviceVersion`).
 - `needsAttention` (`lib/syncHealth.ts`): falla (también si fallaba antes de apagarse el equipo), sin ciclos recientes, o más de
   24 h sin contacto. Un equipo apagado hace menos sale en gris y no cuenta como problema.
 - Filtros por atributos: `data-filter`, `data-q`, `data-flags`; `tr[data-href]` abre la fila; `table.stack` pasa a tarjetas en

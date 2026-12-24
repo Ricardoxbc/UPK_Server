@@ -1,11 +1,13 @@
 import { Hono } from 'hono'
 import type { ObjectId } from 'mongodb'
 import {
-  audit, clientMachines, clientRequests, clients, identifications, owners, reports, versions, type Client, type IdentifyResult, type Owner,
+  audit, clientMachines, clientRequests, clients, componentPackages, identifications, owners, reports, versions, type Client, type IdentifyResult, type Owner,
 } from '../lib/db.js'
 import { clientVersionKinds, type ClientVersionKind } from '../lib/releases.js'
 import { compareVersions, isValidClientId } from '../lib/version.js'
 import { aiMonthly, currentMonth } from '../lib/ai.js'
+import { currentLauncher } from '../lib/launcher.js'
+import { currentRunner } from '../lib/webCommands.js'
 import { SYNC_MODE_LABEL, syncMode, syncSettings } from '../lib/components.js'
 import { HEALTH_LABEL, healthLevel, needsAttention } from '../lib/syncHealth.js'
 import { ClientHeader, aiHref, catalogHref, clientHref, clientLabel, machinesHref, syncHref, webDevicesHref } from './clientHeader.js'
@@ -37,7 +39,9 @@ export interface ClientStats {
   /** Mayor versión publicada asignada a cada cliente (lo que recibiría en su próximo inicio). */
   offered: Map<string, string>
   /** Equipos vistos en los últimos 30 días; más de un equipo servidor = posible copia. */
-  machines: Map<string, { total: number; servers: number }>
+  machines: Map<string, { total: number; servers: number; launchers: string[] }>
+  /** Versión que debería tener cada componente (null = ninguna subida o elegida). Sync: por id de paquete. */
+  wanted: { syncLatest: string | null; syncById: Map<string, string>; webCommands: string | null; launcher: string | null }
 }
 
 export async function loadClientStats(list: Client[]): Promise<ClientStats> {
@@ -53,16 +57,29 @@ export async function loadClientStats(list: Client[]): Promise<ClientStats> {
     }
   }
   const since = new Date(Date.now() - 30 * 24 * 3600 * 1000)
-  const machines = new Map<string, { total: number; servers: number }>()
+  const machines: ClientStats['machines'] = new Map()
   const found = await clientMachines()
-    .find({ clientId: { $in: ids }, lastSeenAt: { $gte: since } }, { projection: { clientId: 1, mode: 1 } }).toArray()
+    .find({ clientId: { $in: ids }, lastSeenAt: { $gte: since } }, { projection: { clientId: 1, mode: 1, launcherVersion: 1 } }).toArray()
   for (const m of found) {
-    const st = machines.get(m.clientId) ?? { total: 0, servers: 0 }
+    const st = machines.get(m.clientId) ?? { total: 0, servers: 0, launchers: [] }
     st.total++
     if (m.mode === 'servidor') st.servers++
+    st.launchers.push(m.launcherVersion ?? '')
     machines.set(m.clientId, st)
   }
-  return { kinds, offered, machines }
+  const [packages, runner, launcher] = await Promise.all([
+    componentPackages().find({ component: 'syncService' }, { projection: { number: 1 } }).toArray(), currentRunner(), currentLauncher(),
+  ])
+  packages.sort((a, b) => compareVersions(b.number, a.number))
+  return {
+    kinds, offered, machines,
+    wanted: {
+      syncLatest: packages[0]?.number ?? null,
+      syncById: new Map(packages.map((p) => [String(p._id), p.number])),
+      webCommands: runner?.number ?? null,
+      launcher: launcher?.number ?? null,
+    },
+  }
 }
 
 export const hasPendingVersion = (cl: Client, stats: ClientStats) => {
@@ -118,6 +135,54 @@ function ServiceIcons({ cl }: { cl: Client }) {
 
 const catalogState = (cl: Client) => (cl.catalog?.suspendedReason ? 'suspendido' : cl.catalog?.allowed ? 'habilitado' : 'sin habilitar')
 
+/** Versión instalada de un componente y la que le toca, si es otra. '' = Launcher antiguo, que no la informa. */
+interface InstalledPart { version: string; wanted: string | null; failed?: boolean }
+
+const range = (list: string[]) => {
+  const sorted = [...new Set(list)].sort(compareVersions).map((v) => v || 'antiguo')
+  return sorted.length < 2 ? sorted[0] : `${sorted[0]} – ${sorted[sorted.length - 1]}`
+}
+
+/**
+ * Sincronización, órdenes web y Launcher de uno o varios clientes, en una línea bajo la versión de la app. En ámbar,
+ * con la versión que falta, lo que todavía no se actualizó.
+ */
+function Components({ list, stats }: { list: Client[]; stats: ClientStats }) {
+  const parts: Record<'sync' | 'web' | 'launcher', InstalledPart[]> = { sync: [], web: [], launcher: [] }
+  for (const cl of list) {
+    const s = syncSettings(cl)
+    // El propio servicio informa la versión que está funcionando; el reporte del Launcher puede ser de un intento fallido
+    const syncVersion = s.health?.serviceVersion || s.status?.version
+    if (s.installed && syncVersion) {
+      parts.sync.push({ version: syncVersion, wanted: s.packageId ? stats.wanted.syncById.get(String(s.packageId)) ?? null : stats.wanted.syncLatest })
+    }
+    const web = cl.webCommandsStatus
+    if (web?.version && web.state !== 'uninstalled') {
+      parts.web.push({ version: web.version, wanted: stats.wanted.webCommands, failed: web.state === 'failed' })
+    }
+    for (const v of stats.machines.get(cl.clientId)?.launchers ?? []) parts.launcher.push({ version: v, wanted: stats.wanted.launcher })
+  }
+  const shown = ([['sync', 'Sync', 'Sincronización'], ['web', 'Órdenes', 'Órdenes web en segundo plano'], ['launcher', 'Launcher', 'Launcher (equipos de los últimos 30 días)']] as const)
+    .filter(([key]) => parts[key].length > 0)
+  if (shown.length === 0) return null
+  return (
+    <span class="sub parts">
+      {shown.map(([key, label, title]) => {
+        const items = parts[key]
+        const installed = range(items.map((p) => p.version))
+        const behind = items.filter((p) => p.wanted && compareVersions(p.version || '0', p.wanted) < 0)
+        const failed = items.some((p) => p.failed)
+        const next = behind.length > 0 ? range(behind.map((p) => p.wanted!)) : null
+        return (
+          <><span class={failed ? 'err' : next ? 'warn' : undefined}
+            title={`${title}: ${installed}${failed ? ' · con error' : next ? ` · falta la ${next}` : ' · al día'}`}>
+            {label} {installed}{failed ? ' con error' : next && !installed.includes(' ') && ` → ${next}`}</span> </>
+        )
+      })}
+    </span>
+  )
+}
+
 const ClientsHead = () => (
   <thead><tr><th>Cliente</th><th>Versión</th><th>Sincronización</th><th>Equipos</th><th>Último contacto</th><th>Servicios</th></tr></thead>
 )
@@ -138,8 +203,9 @@ export function ClientRow(props: { cl: Client; stats: ClientStats; parent?: stri
       </td>
       <td>{cl.lastVersion ?? <span class="muted">sin instalar</span>} {cl.lastVersion && <KindTag kind={stats.kinds.get(cl.clientId) ?? 'unknown'} />}
         {hasPendingVersion(cl, stats)
-          ? <span class="sub"><State tone="warn">falta la {next}</State></span>
-          : cl.lastVersion && <span class="sub">{next ? 'al día' : 'sin versión asignada'}</span>}</td>
+          ? <State tone="warn">falta la {next}</State>
+          : cl.lastVersion && <span class="muted">{next ? 'al día' : 'sin versión asignada'}</span>}
+        <Components list={[cl]} stats={stats} /></td>
       <td>{sync.installed ? <HealthState s={sync} /> : <span class="muted">no usa</span>}</td>
       <td>{cl.telemetry === false ? <span class="muted">sin registro</span> : formatInt(machines?.total ?? 0)}
         {(machines?.servers ?? 0) > 1 && <span class="sub"><State tone="err">{machines!.servers} servidores</State></span>}</td>
@@ -175,7 +241,8 @@ function OwnerRow(props: { owner: Owner; list: Client[]; stats: ClientStats }) {
         <td><div class="who"><Avatar name={owner.name} owner />
           <div><a class="name" href={href}>{owner.name}</a><small>Titular · {plural(list.length, 'cliente')}</small></div></div></td>
         <td>{!lowest ? '—' : lowest === highest ? lowest : `${lowest} – ${highest}`}
-          {pending > 0 && <span class="sub"><State tone="warn">{pending} por actualizar</State></span>}</td>
+          {pending > 0 && <> <State tone="warn">{pending} por actualizar</State></>}
+          <Components list={list} stats={stats} /></td>
         <td>{synced === 0 ? <span class="muted">no usa</span>
           : failing > 0 ? <State tone="err">{failing} con problemas</State> : <State tone="ok">sin problemas</State>}</td>
         <td>{formatInt(machines)}{copied > 0 && <span class="sub"><State tone="err">{copied} con varios servidores</State></span>}</td>
