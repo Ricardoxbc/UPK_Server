@@ -242,7 +242,7 @@ async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
       { paid: false, dueDate: { $lt: today } },
       { projection: { _id: 0, id_local: 1, concept: 1, beneficiary: 1, 'supplier.name': 1, debtUsd: 1 } },
     ).limit(MAX_ITEMS).toArray(),
-    // Igual que UPK Web (CREDIT_STAGES): vencida cuando pasaron los días de crédito del cliente + 1
+    // Igual que UPK Web (CREDIT_STAGES): vencida en cuanto pasan los días de crédito del cliente, como el rojo de la app
     db.collection('receivables').aggregate([
       { $match: { paid: { $ne: true } } },
       {
@@ -252,7 +252,7 @@ async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
         },
       },
       { $addFields: { creditDays: { $ifNull: [{ $first: '$_customer.creditDays' }, 0] } } },
-      { $match: { $expr: { $gt: ['$$NOW', { $add: ['$date', { $multiply: [{ $add: ['$creditDays', 1] }, DAY_MS] }] }] } } },
+      { $match: { $expr: { $gt: ['$$NOW', { $add: ['$date', { $multiply: ['$creditDays', DAY_MS] }] }] } } },
       { $project: { _id: 0, id_local: 1, 'account.name': 1, debtUsd: 1 } },
       { $limit: MAX_ITEMS },
     ]).toArray(),
