@@ -144,6 +144,19 @@ sola vez (se guarda el hash), se puede revocar y queda en Auditoría.
 *Reportes de autoactualización* los resultados (`updated`, `failed`, `reverted`), que también salen en
 **Reportes** con la etiqueta *Launcher*.
 
+## Respaldos de los negocios
+
+UPK Sync 1.10.0+ copia la base completa de cada negocio una vez al día y la sube directo a un bucket privado de R2 (no pasa por
+este servidor). Se ve y se configura en la pestaña **Respaldo** de cada cliente; el resumen, en *Sincronización › Respaldos*.
+
+Configurar una sola vez:
+1. Cloudflare → **R2** → *Create bucket* (ej. `upk-respaldos`). No activar *Public access* ni dominio, ni conectarlo a un Worker.
+2. R2 → *Manage API tokens* → *Create API token*: permiso **Object Read & Write**, solo para ese bucket.
+3. EasyPanel → variables `BACKUP_R2_ACCOUNT_ID`, `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY` y `BACKUP_R2_BUCKET`.
+
+Las copias **no están cifradas** por UPK: quien entre al panel o a esa cuenta de Cloudflare puede leerlas. Para restaurar, ver la
+ayuda de la pestaña: siempre en una base nueva, y comprobarla antes de reemplazar la actual.
+
 ## Diagnóstico
 
 Logs del servicio (EasyPanel → servicio → Logs):
@@ -163,6 +176,7 @@ siempre se guarda y se sirve como `app.jar`.
 | `GET /api/v1/downloads/{versionId}?clientId&expires&sig` | URL firmada que entrega `/update` (6 h). Jar de una versión publicada asignada a ese cliente (admite `Range`) |
 | `POST /api/v1/report` | `{clientId, machine, fromVersion, toVersion, result, detail}`; `result` = updated / cancelled / failed / reverted / skipped / postponed |
 | `POST /api/v1/identify` | `{clientId, version, machine, hasApp}`: el Launcher sin `launcher.properties` verifica ID + versión (última publicada). No crea clientes; registra cada intento (panel → Clientes → Identificaciones) |
+| `POST /api/v1/components/backup/start` y `/finish` | Respaldo diario (UPK Sync, `X-Client-Key`): entrega la URL firmada para subir la copia a R2 y comprueba que llegó |
 | `POST /api/admin/versions` | Subida (multipart: `jar`, `version`, `signature`, `sha256`, `notes`, `mandatory`, `isGlobal`, `publish`, `clientIds`). `Authorization: Bearer <token>` |
 | `GET /api/v1/launcher/downloads/{id}?clientId&expires&sig` | Launcher actual para la autoactualización (URL firmada que entrega `/update`, 10 min) |
 | `GET /api/v1/launcher/link/{token}` | Enlace público temporal creado en el panel |

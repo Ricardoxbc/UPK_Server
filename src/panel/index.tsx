@@ -8,6 +8,7 @@ import { Layout, PANEL_SCRIPT, STYLESHEET } from './layout.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
 import { homePage } from './homePage.js'
 import { versionsPages } from './versionsPages.js'
+import { backupPages } from './backupPages.js'
 import { clientsPages } from './clientsPages.js'
 import { ownersPages } from './ownersPages.js'
 import { miscPages } from './miscPages.js'
@@ -126,6 +127,7 @@ panel.get('/', (c) => c.redirect('/panel/home'))
 panel.route('/', homePage)
 panel.route('/versions', versionsPages)
 panel.route('/clients', clientsPages)
+panel.route('/clients', backupPages)
 panel.route('/owners', ownersPages)
 panel.route('/components', componentsPages)
 panel.route('/launcher', launcherPages)

@@ -3,8 +3,9 @@ import { Hono } from 'hono'
 import { ObjectId } from 'mongodb'
 import {
   audit, clients, componentPackages, componentReports, owners, SYNC_ENV_KEYS, type Client, type ComponentState,
-  type ReportedComponent,
+  type ComponentReport,
 } from '../lib/db.js'
+import { BackupsTable } from './backupPages.js'
 import { clientHref, ClientHeader, clientLabel, syncHref } from './clientHeader.js'
 import { groupByOwner, ownerHref } from './clientsPages.js'
 import {
@@ -29,8 +30,8 @@ import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './
  */
 export const componentsPages = new Hono<PanelEnv>()
 
-const COMPONENT_LABEL: Record<ReportedComponent, string> = {
-  syncService: 'UPK Sync', webCommands: 'Órdenes web',
+const COMPONENT_LABEL: Record<ComponentReport['component'], string> = {
+  syncService: 'UPK Sync', webCommands: 'Órdenes web', backup: 'Respaldo',
 }
 
 const STATE_LABEL: Record<ComponentState, string> = {
@@ -111,7 +112,7 @@ componentsPages.get('/', async (c) => {
           hint={flagged('problem') > 0 ? 'Fíltrelos en la lista' : 'Ninguno'} />
         <Stat text icon="package" label="Paquete más reciente" value={latest ?? 'Ninguno'} hint={packages[0] ? <>Subido <Ago d={packages[0].createdAt} /></> : undefined} />
       </div>
-      <Tabs items={[['clientes', 'Clientes', list.length], ['ordenes', 'Órdenes web'], ['paquetes', 'Paquetes', packages.length]]} />
+      <Tabs items={[['clientes', 'Clientes', list.length], ['respaldos', 'Respaldos'], ['ordenes', 'Órdenes web'], ['paquetes', 'Paquetes', packages.length]]} />
 
       <TabPanel id="clientes" first>
         <FilterBar table="#sync-clients" placeholder="Buscar cliente o equipo"
@@ -164,6 +165,8 @@ componentsPages.get('/', async (c) => {
       </form>
 
       </TabPanel>
+
+      <TabPanel id="respaldos"><BackupsTable list={list} /></TabPanel>
 
       <TabPanel id="paquetes">
       <h2>Paquetes de UPK Sync</h2>

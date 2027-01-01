@@ -12,6 +12,7 @@ import {
 } from '../lib/db.js'
 import { checkClientKey, computeComponents, isValidClientKey, syncSettings, webCommandsFor } from '../lib/components.js'
 import { currentRunner } from '../lib/webCommands.js'
+import { backupOrder, finishBackup, recordFailure, startBackup } from '../lib/backups.js'
 import { healthProblem, parseHealth } from '../lib/syncHealth.js'
 import { allowReport, isGuessing, recordUnknownClient } from '../lib/clientGuard.js'
 import { computeUpdate, recordClientRequest, touchClient } from '../lib/releases.js'
@@ -400,7 +401,7 @@ publicRoutes.get('/components', async (c) => {
     (p) => `${base}/api/v1/components/downloads/${p._id!.toHexString()}?clientId=${encodeURIComponent(clientId)}`,
     (v) => `${base}/api/v1/components/runner/${v._id!.toHexString()}?clientId=${encodeURIComponent(clientId)}`)
   c.header('Cache-Control', 'no-store')
-  return c.json(response)
+  return c.json({ ...response, backup: backupOrder(auth.client) })
 })
 
 /** Descarga del paquete: solo para el Launcher vinculado de un cliente con el servicio activado. */
@@ -463,6 +464,48 @@ publicRoutes.post('/components/health', async (c) => {
     })
   }
   return c.json({ ok: true })
+})
+
+/**
+ * Respaldo diario (UPK Sync 1.10.0+). `start`: la copia ya está en el equipo; responde con la dirección firmada para subirla
+ * directo a R2 o con el motivo para no hacerlo. `finish`: la subida terminó, o la copia falló (`error`).
+ */
+publicRoutes.post('/components/backup/:step{start|finish}', async (c) => {
+  let body: Record<string, unknown>
+  try {
+    const raw = await c.req.text()
+    if (raw.length > 8 * 1024) return c.json({ error: 'Cuerpo demasiado grande' }, 413)
+    body = JSON.parse(raw)
+    if (!body || typeof body !== 'object') throw new Error()
+  } catch {
+    return c.json({ error: 'JSON inválido' }, 400)
+  }
+  const clientId = text(body.clientId, 60)
+  const machine = text(body.machine, 100) || '?'
+  const auth = await authorizeComponents(c, clientId, machine)
+  if ('error' in auth) return auth.error
+  if (!backupOrder(auth.client).enabled) return c.json({ error: 'Respaldo apagado para este cliente' }, 409)
+  const serviceVersion = text(body.serviceVersion, 40)
+  c.header('Cache-Control', 'no-store')
+  if (c.req.param('step') === 'finish') {
+    const error = text(body.error, 400)
+    if (error) {
+      await recordFailure(auth.client, { message: error, code: body.phase === 'upload' ? 'upload' : 'dump', machine, serviceVersion, ip: clientIp(c) })
+      return c.json({ ok: true })
+    }
+    const problem = await finishBackup(auth.client, text(body.ticket, 40), serviceVersion, clientIp(c))
+    return problem ? c.json({ error: problem }, 409) : c.json({ ok: true })
+  }
+  const count = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0)
+  const size = count(body.size)
+  const rawSize = count(body.rawSize)
+  const tables = count(body.tables)
+  const md5 = text(body.md5, 24)
+  if (!size || !rawSize || !tables || !/^[A-Za-z0-9+/]{22}==$/.test(md5)) {
+    return c.json({ error: 'Campos requeridos: size, rawSize, tables y md5 (Base64)' }, 400)
+  }
+  return c.json(await startBackup(auth.client,
+    { size, rawSize, tables, md5, database: text(body.database, 100), machine, serviceVersion }, clientIp(c)))
 })
 
 /** Estado del componente tras cada revisión del Launcher. */

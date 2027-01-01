@@ -1,5 +1,6 @@
 import { createPublicKey, type KeyObject } from 'node:crypto'
 import { resolve } from 'node:path'
+import type { S3Target } from './s3.js'
 
 function required(name: string): string {
   const value = process.env[name]?.trim()
@@ -12,6 +13,19 @@ function required(name: string): string {
 function parsePublicKey(b64: string): KeyObject {
   // Mismo formato que update_public_key.b64 del Launcher: X.509 (SPKI) DER en Base64
   return createPublicKey({ key: Buffer.from(b64.replace(/\s+/g, ''), 'base64'), format: 'der', type: 'spki' })
+}
+
+/**
+ * Bucket privado de R2 para los respaldos (lib/backups.ts), distinto del de las fotos (que es público). Sin las cuatro
+ * variables no se sube nada. BACKUP_R2_ENDPOINT solo sirve para pruebas.
+ */
+function backupStorage(): S3Target | null {
+  const env = (name: string) => process.env[`BACKUP_R2_${name}`]?.trim() || ''
+  const [account, accessKeyId, secretAccessKey, bucket] = ['ACCOUNT_ID', 'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY', 'BUCKET'].map(env)
+  const given = [account, accessKeyId, secretAccessKey, bucket].filter(Boolean).length
+  if (given > 0 && given < 4) console.warn('[backups] Faltan variables BACKUP_R2_*: los respaldos no se subirán')
+  if (given < 4) return null
+  return { endpoint: env('ENDPOINT').replace(/\/+$/, '') || `https://${account}.r2.cloudflarestorage.com`, bucket, accessKeyId, secretAccessKey, region: 'auto' }
 }
 
 export const config = {
@@ -59,6 +73,7 @@ export const config = {
    * (ej. mongo.xxxx.easypanel.host:3030). El asistente del panel arma las URIs con él y tls=true.
    */
   mongoPublicHost: process.env.MONGO_PUBLIC_HOST?.trim() || null,
+  backupStorage: backupStorage(),
   /**
    * Notificaciones push de UPK Web (lib/pushNotifications.ts). Sin las dos claves VAPID no se envía nada.
    * La pública es la misma NEXT_PUBLIC_VAPID_PUBLIC_KEY de UPK Web.

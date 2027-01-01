@@ -1,4 +1,5 @@
 import { syncSettings } from '../lib/components.js'
+import { backupState } from '../lib/backups.js'
 import type { Client, Owner } from '../lib/db.js'
 import { HEALTH_LABEL, healthLevel, needsAttention } from '../lib/syncHealth.js'
 import { Avatar } from './ui.js'
@@ -9,13 +10,14 @@ export const machinesHref = (clientId: string) => `${clientHref(clientId)}/machi
 /** Navegadores que usan UPK Web con este cliente. */
 export const webDevicesHref = (clientId: string) => `${clientHref(clientId)}/web`
 export const catalogHref = (clientId: string) => `${clientHref(clientId)}/catalog`
+export const backupHref = (clientId: string) => `${clientHref(clientId)}/backup`
 export const syncHref = (clientId: string) => `/panel/components/clients/${encodeURIComponent(clientId)}`
 export const aiHref = (clientId: string) => `/panel/ai/clients/${encodeURIComponent(clientId)}`
 
 /** Nombre para mostrar: el de la empresa o, si no tiene, el identificador. */
 export const clientLabel = (cl: Pick<Client, 'clientId' | 'name'>) => cl.name || cl.clientId
 
-export type ClientTab = 'summary' | 'sync' | 'machines' | 'web' | 'catalog' | 'ai'
+export type ClientTab = 'summary' | 'sync' | 'backup' | 'machines' | 'web' | 'catalog' | 'ai'
 
 /** Encabezado común de todas las páginas de un cliente: quién es y las pestañas para pasar de una a otra. */
 export function ClientHeader(props: { cl: Client; tab: ClientTab; owner?: Owner | null }) {
@@ -23,9 +25,11 @@ export function ClientHeader(props: { cl: Client; tab: ClientTab; owner?: Owner 
   const sync = syncSettings(cl)
   const health = healthLevel(sync).level
   const syncDot = !needsAttention(sync) ? null : health === 'stale' ? 'warn' : ''
+  const backup = backupState(cl)
   const tabs: [ClientTab, string, string, string | null, string?][] = [
     ['summary', 'Resumen', clientHref(cl.clientId), null],
     ['sync', 'Sincronización', syncHref(cl.clientId), syncDot, HEALTH_LABEL[health]],
+    ['backup', 'Respaldo', backupHref(cl.clientId), backup.attention ? '' : null, backup.label],
     ['machines', 'Equipos', machinesHref(cl.clientId), null],
     ['web', 'UPK Web', webDevicesHref(cl.clientId), null],
     ['catalog', 'Catálogo', catalogHref(cl.clientId), cl.catalog?.suspendedReason ? '' : null, 'suspendido'],

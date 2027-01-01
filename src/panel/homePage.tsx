@@ -1,12 +1,13 @@
 import { Hono } from 'hono'
 import { aiMonthly, currentMonth, getAiSettings } from '../lib/ai.js'
+import { backupState } from '../lib/backups.js'
 import { syncSettings } from '../lib/components.js'
 import { auditLog, clientRequests, clients, identifications, reports, versions, type Client } from '../lib/db.js'
 import { currentLauncher } from '../lib/launcher.js'
 import { fileStatus } from '../lib/storage.js'
 import { healthLevel, healthProblem, isFailing, lastSignal, needsAttention } from '../lib/syncHealth.js'
 import { compareVersions } from '../lib/version.js'
-import { aiHref, catalogHref, clientHref, clientLabel, machinesHref, syncHref, webDevicesHref } from './clientHeader.js'
+import { aiHref, backupHref, catalogHref, clientHref, clientLabel, machinesHref, syncHref, webDevicesHref } from './clientHeader.js'
 import { hasPendingVersion, loadClientStats } from './clientsPages.js'
 import { query, redirectWith, type PanelEnv } from './helpers.js'
 import { AUDIT_LABEL } from './labels.js'
@@ -54,6 +55,10 @@ function clientIssues(cl: Client, servers: number): Issue[] {
       tone: 'warn', icon: 'shield', title: `${name}: otro equipo intentó sincronizar`,
       detail: `${s.lastRejected.machine} consultó con otra clave y fue rechazado.`, href: `${syncHref(cl.clientId)}#mantenimiento`, action: 'Revisar',
     })
+  }
+  const backup = backupState(cl)
+  if (backup.attention) {
+    issues.push({ tone: 'err', icon: 'shield', title: `${name}: respaldo ${backup.label}`, detail: backup.detail, href: backupHref(cl.clientId), action: 'Ver respaldo' })
   }
   if (servers > 1) {
     issues.push({ tone: 'warn', icon: 'monitor', title: `${name}: ${servers} equipos en modo servidor`, detail: 'Lo normal es uno: puede ser una copia del Launcher en otra PC.', href: machinesHref(cl.clientId), action: 'Ver equipos' })

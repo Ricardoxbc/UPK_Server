@@ -87,6 +87,37 @@ export interface Client {
   pushStatus?: PushStatus
   /** Funciones de IA de UPK Web (lib/ai.ts). undefined = sin IA (no hay valores por defecto). */
   ai?: ClientAiSettings
+  /** Respaldo diario de su base (lib/backups.ts). undefined = valores por defecto, sin copias todavía. */
+  backup?: ClientBackup
+}
+
+export interface ClientBackup {
+  /** undefined = activado si el cliente tiene UPK Web y la sincronización activa. */
+  enabled?: boolean
+  /** Hora del equipo (0–23) desde la que se hace la copia del día. */
+  hour?: number
+  /** Peso máximo de la copia comprimida que se sube. */
+  maxMb?: number
+  /** «Respaldar ahora» pendiente: el servicio lo ve en su consulta de cada minuto. */
+  requestId?: string | null
+  requestedAt?: Date | null
+  /** Las dos copias de R2, que se reemplazan por turnos. */
+  copies?: { a?: BackupCopy; b?: BackupCopy }
+  /** Última copia hecha en el disco del equipo. */
+  local?: BackupCopy
+  pending?: (BackupCopy & { ticket: string; slot: 'a' | 'b'; requestId: string | null }) | null
+  error?: { message: string; code: string; at: Date; since: Date } | null
+}
+
+export interface BackupCopy {
+  at: Date
+  /** Bytes comprimida. */
+  size: number
+  /** Bytes del SQL sin comprimir. */
+  rawSize: number
+  tables: number
+  database: string
+  machine: string
 }
 
 export interface CatalogAccess {
@@ -411,7 +442,7 @@ export interface Report {
 export interface ComponentReport {
   _id?: ObjectId
   clientId: string
-  component: ReportedComponent
+  component: ReportedComponent | 'backup'
   machine: string
   state: ComponentState
   version: string

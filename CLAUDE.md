@@ -302,3 +302,16 @@ aceptadas; devolución, tope diario, tope global y límite por minuto.
 `GET /api/web/clients/:id/ai/plan` (`aiClientPlan`) alimenta *Más › Plan y créditos* de UPK Web (solo admins):
 créditos, renovación, tope diario, precio del crédito extra, uso por función (`byFeature.*.failed` resta los fallidos),
 5 meses anteriores y 15 usos recientes resumidos; nunca modelos, proveedores, costos reales ni errores.
+
+## Respaldo diario (`src/lib/backups.ts` + `src/lib/s3.ts` + `src/panel/backupPages.tsx`)
+UPK Sync 1.10.0+ (`backup.js`) hace una copia completa de MariaDB y la sube **directo** a un bucket privado de R2
+(`BACKUP_R2_*`, distinto del de las fotos; sin él la copia queda solo en el equipo). El equipo nunca tiene claves del bucket.
+- `/components` lleva `backup: {enabled, hour, requestId?}` **fuera de `revision`** (cambiarlo no ejecuta el Launcher).
+- `POST /components/backup/start {size, rawSize, tables, md5, database}` → URL PUT firmada (tamaño y MD5 van firmados) o
+  `{upload:false, message}`; `/finish {ticket}` la comprueba con HEAD, o `{error, phase}` informa un fallo.
+- Dos copias por cliente (`<clientId>/a|b.sql.gz`): se escribe sobre la más nueva hasta que la otra cumple 7 días (`nextSlot`).
+- `clients.backup`: `enabled` (sin dato = acceso web + sincronización activa), `hour` (17, hora del equipo), `maxMb` (200), `copies`,
+  `local`, `error`, `requestId` («Respaldar ahora»; se borra al subirse o rechazarse, no si falla la subida).
+- Seguro: una base que baja a menos de la mitad no reemplaza la anterior (`shrunk`); «Respaldar ahora» sí la acepta.
+- Fallos en `componentReports` (`component: backup`, solo cuando cambian). `backupState().attention` sale en Inicio.
+- Sin cifrar por decisión del dueño (2026-12-31). `presign` verificado con el ejemplo oficial de AWS.
