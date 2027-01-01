@@ -218,7 +218,9 @@ export async function createCatalogOrder(input: OrderInput): Promise<CreateResul
     const k = `${key.className}:${key.localId}`
     const d = docs.find((x) => x.id_local === key.localId && ((x.className ?? 'Producto') === key.className))
     const price = Number(d?.[priceField]) || 0
-    if (!d || !isListed(s.products?.mode, categoryIds, d.category_local, listedByKey.get(k)) || (checkStock && (Number(d.stock) || 0) <= 0) || price <= 0) {
+    // Un bulto sin productos (un servicio) no tiene existencia que revisar: stock null
+    const out = (Number(d?.stock) || 0) <= 0 && !(d?.className === 'ProductoBulto' && d.stock === null)
+    if (!d || !isListed(s.products?.mode, categoryIds, d.category_local, listedByKey.get(k)) || (checkStock && out) || price <= 0) {
       unavailable.push(it.id)
       continue
     }

@@ -263,6 +263,10 @@ más de 15 min desde las 17:00, o 45 min entre las 13:00 y las 17:00; si a las 2
 (`summaryDay`, se anota antes de enviar y se quita si falla). A quien le llega por el apagado no se le envía `appDown`. Un día sin
 ventas, créditos ni abonos no se envía.
 
+## Bultos (UPK Sync 1.11.0+)
+Están en `products` con `className: "ProductoBulto"` y salen en el catálogo como los demás. `stock: null` = no lleva productos (un
+servicio): se acepta en los pedidos. `outOfStock` del push no los incluye: se agotan porque se agotó uno de sus productos.
+
 ## Fotos de productos
 `IMAGES_BASE_URL` (opcional; dirección del Worker `upk-images` de Cloudflare R2, = `R2_PUBLIC_BASE_URL` de UPK Web) se
 agrega al env de `/components` como `UPK_IMAGES_BASE_URL` (`imagesEnv` en `lib/components.ts`; solo si está definida, así

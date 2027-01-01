@@ -230,7 +230,11 @@ const joinParts = (...parts: (string | undefined | null)[]) => parts.map((p) => 
 /** Lo que hay ahora en la base del negocio. */
 async function snapshot(db: Db, today: string, now: Date): Promise<Snapshot> {
   const [products, low, payables, receivables, beats] = await Promise.all([
-    db.collection('products').find({ stock: { $lte: 0 } }, { projection: { _id: 0, className: 1, id_local: 1, description: 1 } })
+    // Sin los bultos: se agotan porque se agotó uno de sus productos, que ya se avisa
+    db.collection('products').find(
+      { stock: { $lte: 0 }, className: { $ne: 'ProductoBulto' } },
+      { projection: { _id: 0, className: 1, id_local: 1, description: 1 } },
+    )
       .limit(MAX_ITEMS).toArray(),
     // En el mínimo o por debajo, con mínimo configurado y aún con existencia (agotado = outOfStock)
     db.collection('products').find(
