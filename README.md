@@ -200,8 +200,8 @@ Los respaldos diarios de los negocios son aparte y siguen sin cifrar (ver arriba
 4. Vercel → `UPK_SERVER_URL`, y la dirección de los pedidos del catálogo en Cloudflare Pages, si cambió la del servidor.
 
 Nunca escribe sobre una base con datos, y se puede repetir. Un servidor recién instalado no puede pisar las copias del anterior: con
-la base vacía no respalda, y si las copias son de otro servidor pide aceptarlo en el panel. Los Launcher instalados buscan la
-dirección de siempre: mientras no sea un dominio propio, hay que cambiarla en cada equipo (`update.api.url`).
+la base vacía no respalda, y si las copias son de otro servidor pide aceptarlo en el panel. Los equipos que ya usan el
+dominio propio solo necesitan que apunte a la IP nueva; en los demás hay que cambiar `update.api.url` a mano.
 
 ## Diagnóstico
 
@@ -236,8 +236,20 @@ Respuesta de ejemplo:
   "downloadUrl": "https://…/api/v1/downloads/6b08…?clientId=CLI_A&expires=…&sig=…", "sha256": "…", "signature": "…",
   "minVersion": "1.5.0", "mandatory": true, "message": "Notas" }
 ```
-Si se define `NEW_API_URL`, la respuesta incluye `newApiUrl` y cada Launcher actualiza su
-`update.api.url` (para cambiar de dominio sin visitar cada PC).
+La respuesta puede traer `newApiUrl`: el Launcher la guarda como su `update.api.url` (ver *Dominio propio*).
+
+## Dominio propio
+
+Los equipos guardan la dirección de este servidor. Con un dominio suyo, cambiar de VPS es cambiar un registro DNS.
+1. Registro DNS tipo A, por ejemplo `api.midominio.com` → IP del VPS. En Cloudflare, en **Solo DNS** (nube gris): el proxy no deja subir
+   más de 100 MB.
+2. EasyPanel → este servicio → *Domains*: agregue el dominio (mismo puerto, con HTTPS) **sin quitar el de siempre**.
+3. Panel → *Launcher › Dirección*: escriba el dominio. Solo se guarda si llega a este mismo servidor, con certificado válido.
+4. Marque los clientes, uno primero. Cada equipo cambia al abrir el sistema, y la tabla dice cuáles ya lo usan. Desmarcarlo lo devuelve.
+   Conviene tener antes el Launcher 1.4.0: prueba la dirección antes de guardarla y vuelve a la anterior si deja de responder.
+5. Con todos mudados: `BASE_URL`, `UPK_SERVER_URL` de Vercel y de Cloudflare Pages, al dominio. Mantenga viva la dirección de siempre.
+
+Renueve el dominio a tiempo (pago automático). `NEW_API_URL` solo vale si no hay dominio guardado en el panel, y es para todos a la vez.
 
 ## Datos (MongoDB `upk_server`)
 

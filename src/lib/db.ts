@@ -48,6 +48,8 @@ export interface Client {
   telemetry?: boolean
   /** UPK Web puede usar la base de MongoDB de este cliente (ver routes/web.ts). undefined = no. */
   webAccess?: boolean
+  /** Sus Launcher usan el dominio propio de este servidor (lib/apiAddress.ts). undefined = la dirección de siempre. */
+  useOwnDomain?: boolean
   /**
    * «Cerrar sesiones web»: las sesiones de UPK Web iniciadas antes de esta fecha dejan de valer (en ≤ 5 minutos,
    * la caché de la conexión en UPK Web). El acceso web sigue: basta volver a iniciar sesión.
@@ -200,6 +202,8 @@ export interface ClientMachine {
   lastVersion: string
   /** Versión del propio Launcher (Implementation-Version). Los Launcher antiguos no la envían. */
   launcherVersion?: string
+  /** Dirección con la que consultó la última vez (lib/apiAddress.ts). */
+  apiHost?: string
   starts: number
 }
 
@@ -409,6 +413,8 @@ export interface SyncContact {
   serviceVersion?: string
   machine: string
   ip: string | null
+  /** Dirección de este servidor con la que llegó (lib/apiAddress.ts). */
+  apiHost?: string
   at: Date
 }
 

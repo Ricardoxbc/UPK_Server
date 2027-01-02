@@ -17,6 +17,7 @@ import { healthProblem, parseHealth } from '../lib/syncHealth.js'
 import { allowReport, isGuessing, recordUnknownClient } from '../lib/clientGuard.js'
 import { computeUpdate, recordClientRequest, touchClient } from '../lib/releases.js'
 import { checkAppSignature, checkDownloadSignature, hashLinkToken, launcherOffer, signedAppUrl } from '../lib/launcher.js'
+import { isProbe, newApiUrlFor, requestHost } from '../lib/apiAddress.js'
 import { isValidClientId, maxVersion } from '../lib/version.js'
 
 export function clientIp(c: Context): string | null {
@@ -43,6 +44,12 @@ function parseObjectId(v: string): ObjectId | null {
 
 export const publicRoutes = new Hono()
 
+/** El propio servidor se busca por su dominio nuevo (lib/apiAddress.ts): solo él conoce el token de ese momento. */
+publicRoutes.get('/address-check/:token', (c) => {
+  c.header('Cache-Control', 'no-store')
+  return isProbe(c.req.param('token')) ? c.json({ ok: true }) : c.json({ error: 'No encontrado' }, 404)
+})
+
 /**
  * Registro de equipos (desactivable por cliente): cada Launcher manda machineId (hash del MachineGuid,
  * 32 hex), machine (nombre) y mode. Los Launcher antiguos no lo mandan y no se registran.
@@ -60,6 +67,7 @@ async function recordMachine(c: Context, client: Client, version: string): Promi
           machine: text(c.req.query('machine'), 100),
           mode: mode === 'servidor' || mode === 'cliente' ? mode : '',
           lastSeenAt: now, lastIp: clientIp(c), lastVersion: version,
+          apiHost: requestHost(c),
           ...(launcherVersion(c) ? { launcherVersion: launcherVersion(c) } : {}),
         },
         $setOnInsert: { firstSeenAt: now },
@@ -110,7 +118,8 @@ publicRoutes.get('/update', async (c) => {
   const base = publicBaseUrl(c)
   const response = computeUpdate(client, version, assigned,
     (v) => signedAppUrl(base, v._id!.toHexString(), clientId))
-  if (config.newApiUrl) response.newApiUrl = config.newApiUrl
+  const newApiUrl = await newApiUrlFor(client)
+  if (newApiUrl) response.newApiUrl = newApiUrl
   const launcher = await launcherOffer(client, launcherVersion(c), base)
   return c.json(launcher ? { ...response, launcher } : response)
 })
@@ -385,7 +394,7 @@ async function authorizeComponents(c: Context, clientId: string, machine: string
       { $set: { 'syncService.lastContact': {
         source: c.req.query('source') === 'service' ? 'service' : 'launcher',
         serviceVersion: text(c.req.query('serviceVersion'), 40) || undefined,
-        machine: machine || '?', ip: clientIp(c), at: new Date(),
+        machine: machine || '?', ip: clientIp(c), apiHost: requestHost(c), at: new Date(),
       } } })
   }
   return { client: (await clients().findOne({ clientId }))! }

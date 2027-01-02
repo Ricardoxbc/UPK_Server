@@ -195,6 +195,21 @@ document.querySelectorAll('form[data-confirm-assign]').forEach(function (form) {
     if (!confirm('Se reemplazará la configuración de IA de ' + ids.length + ' cliente(s):\n\n' + ids.join(', ') + '\n\n¿Continuar?')) e.preventDefault();
   });
 });
+// Dominio propio: confirmar con la lista exacta de quién cambia
+document.querySelectorAll('form[data-confirm-address]').forEach(function (form) {
+  form.addEventListener('submit', function (e) {
+    var go = [], back = [];
+    form.querySelectorAll('input[name=clientIds]').forEach(function (b) {
+      if (b.checked && b.dataset.was === '0') go.push(b.value);
+      if (!b.checked && b.dataset.was === '1') back.push(b.value);
+    });
+    if (!go.length && !back.length) return;
+    var msg = '';
+    if (go.length) msg += 'Pasan a ' + form.dataset.confirmAddress + ':\n' + go.join(', ') + '\n\n';
+    if (back.length) msg += 'Vuelven a la dirección de siempre:\n' + back.join(', ') + '\n\n';
+    if (!confirm(msg + '¿Continuar?')) e.preventDefault();
+  });
+});
 // ---------- Subidas con progreso ----------
 // Los formularios con archivo se envían por XHR: barra de progreso real, botones deshabilitados,
 // sin doble envío y aviso si se cierra la pestaña. Al terminar se sigue la redirección del servidor.

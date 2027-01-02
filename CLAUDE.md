@@ -78,6 +78,13 @@ componentes siguen con `isValidVersion` (sin sufijo). Igual en el Launcher: `Ver
 → `distribution` (pausa). `/update` agrega `launcher` solo si llega `launcherVersion` menor (Launchers < 1.1.0 no lo
 envían). Reportes con `component: 'launcher'` (no cambian `clients.lastVersion`); `clientMachines.launcherVersion`.
 
+## Dominio propio y mudanza de los Launcher (`src/lib/apiAddress.ts`, `src/panel/apiAddressView.tsx`)
+*Launcher › Dirección*: `settings._id=apiAddress` {`url`, `previousUrl`} y `clients.useOwnDomain`. `/update` manda `newApiUrl` = el dominio a los
+marcados y `previousUrl` a los demás (desmarcar devuelve). El dominio solo se guarda si `GET /api/v1/address-check/<token>` llega a este
+mismo proceso, con certificado válido y sin el proxy de Cloudflare. `clientMachines.apiHost` y `syncService.lastContact.apiHost` dicen por dónde
+consultó cada uno. Sin dominio guardado vale `NEW_API_URL` (todos a la vez). Launcher 1.4.0+: prueba la dirección antes de guardarla
+(`update.api.url.anterior` = la de antes, y vuelve a ella si la actual no responde); UPK Sync recibe la suya del Launcher.
+
 ## Panel (`src/panel/`)
 - `styles.ts` (`STYLESHEET`: tokens claros y oscuros en `:root`), `script.ts` (`PANEL_SCRIPT`), `ui.tsx` (piezas comunes:
   `PageHead`, `Stat`, `Meter`, `BarList`, `Columns`, `Tabs`/`TabPanel`, `FilterBar`, `State`, `Banner`, `Help`, `Ago`, formatos),

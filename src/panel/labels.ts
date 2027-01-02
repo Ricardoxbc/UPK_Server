@@ -52,6 +52,8 @@ export const AUDIT_LABEL: Record<string, string> = {
   'launcher.upload': 'Subió un Launcher',
   'launcher.distribution.on': 'Reactivó la distribución del Launcher',
   'launcher.distribution.off': 'Pausó la distribución del Launcher',
+  'api.address': 'Guardó el dominio del servidor',
+  'api.address.clients': 'Cambió qué clientes usan el dominio',
   'launcher.link.create': 'Creó un enlace temporal',
   'launcher.link.revoke': 'Revocó un enlace temporal',
   'component.upload': 'Subió un paquete de UPK Sync',

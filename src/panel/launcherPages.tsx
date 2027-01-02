@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono'
-import { audit, clientMachines, launcherLinks, launcherReleases, reports } from '../lib/db.js'
+import { apiAddress, saveApiAddress, setDomainClients } from '../lib/apiAddress.js'
+import { audit, clientMachines, clients, launcherLinks, launcherReleases, reports } from '../lib/db.js'
 import {
   createLauncherLink, currentLauncher, DOWNLOAD_URL_MINUTES, launcherSettings, LINK_MAX_DOWNLOADS, LINK_MINUTES,
   registerLauncherRelease, setDistribution,
@@ -8,6 +9,7 @@ import { ValidationError } from '../lib/releases.js'
 import { fileStatus, MAX_JAR_BYTES, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
 import { publicBaseUrl } from '../routes/public.js'
+import { ApiAddressPanel } from './apiAddressView.js'
 import { machinesHref } from './clientHeader.js'
 import { RESULT_LABEL } from './labels.js'
 import { Layout, formatDate, formatSize } from './layout.js'
@@ -19,12 +21,14 @@ export const launcherPages = new Hono<PanelEnv>()
 const MACHINE_DAYS = 30
 
 async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; expiresAt: Date; maxDownloads: number }) {
-  const [current, s, history, links, launcherReports] = await Promise.all([
+  const [current, s, history, links, launcherReports, address, allClients] = await Promise.all([
     currentLauncher(),
     launcherSettings(),
     launcherReleases().find().sort({ createdAt: -1 }).limit(50).toArray(),
     launcherLinks().find({ expiresAt: { $gt: new Date() }, revoked: false }).sort({ createdAt: -1 }).toArray(),
     reports().find({ component: 'launcher' }).sort({ createdAt: -1 }).limit(100).toArray(),
+    apiAddress(),
+    clients().find().sort({ clientId: 1 }).toArray(),
   ])
   const since = new Date(Date.now() - MACHINE_DAYS * 24 * 3600 * 1000)
   const machines = (await clientMachines().find({ lastSeenAt: { $gte: since } }).toArray())
@@ -64,7 +68,7 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
         <div class="msg warn">Distribución en pausa: ningún Launcher recibe la versión actual. Los enlaces temporales siguen funcionando.</div>
       )}
 
-      <Tabs items={[['equipos', 'Equipos', machines.length], ['enlace', 'Enlace temporal', links.length], ['subir', 'Subir versión'], ['historial', 'Historial', history.length], ['reportes', 'Reportes', launcherReports.length]]} />
+      <Tabs items={[['equipos', 'Equipos', machines.length], ['enlace', 'Enlace temporal', links.length], ['direccion', 'Dirección'], ['subir', 'Subir versión'], ['historial', 'Historial', history.length], ['reportes', 'Reportes', launcherReports.length]]} />
 
       <TabPanel id="equipos" first>
         {versionRows.length > 0 && (
@@ -133,6 +137,10 @@ async function launcherPage(c: Context<PanelEnv>, createdLink?: { url: string; e
         </table>
       )}
 
+      </TabPanel>
+
+      <TabPanel id="direccion">
+        <ApiAddressPanel address={address} currentHost={new URL(publicBaseUrl(c)).host} clients={allClients} machines={machines} />
       </TabPanel>
 
       <TabPanel id="subir">
@@ -218,6 +226,29 @@ launcherPages.post('/distribution', async (c) => {
   const enabled = String((await c.req.parseBody()).enabled) === '1'
   await setDistribution(enabled, c.get('username'))
   return redirectWith(c, '/panel/launcher', 'ok', enabled ? 'Distribución reactivada.' : 'Distribución en pausa.')
+})
+
+const backToAddress = (c: Context<PanelEnv>, kind: 'ok' | 'error', message: string) =>
+  c.redirect(`/panel/launcher?${kind}=${encodeURIComponent(message)}#direccion`)
+
+launcherPages.post('/address', async (c) => {
+  try {
+    const host = await saveApiAddress(String((await c.req.parseBody()).domain ?? ''), publicBaseUrl(c), c.get('username'))
+    return backToAddress(c, 'ok', `${host} llega a este servidor. Ahora marque los clientes que lo usarán.`)
+  } catch (e) {
+    return backToAddress(c, 'error', errorMessage(e))
+  }
+})
+
+launcherPages.post('/address/clients', async (c) => {
+  const ids = (await c.req.parseBody({ all: true })).clientIds
+  try {
+    const { added, removed } = await setDomainClients([ids ?? []].flat().map(String), c.get('username'))
+    return backToAddress(c, 'ok', added.length + removed.length === 0 ? 'Sin cambios.'
+      : `${added.length} pasan al dominio y ${removed.length} vuelven a la dirección de siempre, al abrir el sistema en cada equipo.`)
+  } catch (e) {
+    return backToAddress(c, 'error', errorMessage(e))
+  }
 })
 
 launcherPages.post('/links', async (c) => {
