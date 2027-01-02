@@ -37,6 +37,7 @@ export const AUDIT_LABEL: Record<string, string> = {
   'client.backup.configure': 'Configuró un respaldo',
   'client.backup.request': 'Pidió un respaldo',
   'client.backup.download': 'Descargó un respaldo',
+  'server.backup.request': 'Pidió un respaldo del servidor',
   'owner.create': 'Agregó un titular',
   'owner.update': 'Cambió un titular',
   'owner.addClient': 'Agregó un cliente a un titular',

@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { aiMonthly, currentMonth, getAiSettings } from '../lib/ai.js'
 import { backupState } from '../lib/backups.js'
+import { serverBackupStatus, serverBackupSummary } from '../lib/serverBackup.js'
 import { syncSettings } from '../lib/components.js'
 import { auditLog, clientRequests, clients, identifications, reports, versions, type Client } from '../lib/db.js'
 import { currentLauncher } from '../lib/launcher.js'
@@ -92,6 +93,10 @@ homePage.get('/home', async (c) => {
       tone: 'warn', icon: 'users', title: requests.length === 1 ? 'Un cliente por aprobar' : `${requests.length} clientes por aprobar`,
       detail: requests.slice(0, 5).map((r) => r.clientId).join(', '), href: '/panel/clients#por-aprobar', action: 'Revisar',
     })
+  }
+  const serverBackup = serverBackupSummary(await serverBackupStatus())
+  if (serverBackup.attention) {
+    issues.push({ tone: serverBackup.tone === 'err' ? 'err' : 'warn', icon: 'shield', title: `Respaldo del servidor ${serverBackup.label}`, detail: serverBackup.detail, href: '/panel/components#respaldos', action: 'Ver respaldo' })
   }
   for (const v of published) {
     const status = await fileStatus(v.path, v.size)

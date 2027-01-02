@@ -13,6 +13,7 @@
     "start": "node --max-old-space-size=160 dist/src/index.js",
     "create-admin": "node dist/scripts/createAdmin.js",
     "reset-2fa": "node dist/scripts/resetTwoFactor.js",
+    "restore": "node dist/scripts/restoreServer.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

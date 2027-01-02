@@ -13,6 +13,7 @@ import { catalogOrderRoutes } from './routes/catalogOrders.js'
 import { closeOrderConnections } from './lib/catalogOrders.js'
 import { panel } from './panel/index.js'
 import { startPushNotifications, stopPushNotifications } from './lib/pushNotifications.js'
+import { startServerBackup, stopServerBackup } from './lib/serverBackup.js'
 import { startCatalogPublisher, stopCatalogPublisher } from './lib/catalogPublisher.js'
 
 const UPLOAD_PATHS = new Set(['/api/admin/versions', '/panel/versions/new', '/api/admin/components', '/panel/components/new',
@@ -90,11 +91,13 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
 
 startPushNotifications()
 startCatalogPublisher()
+startServerBackup()
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     stopPushNotifications()
     stopCatalogPublisher()
+    stopServerBackup()
     void closeOrderConnections()
     server.close()
     disconnect().finally(() => process.exit(0))

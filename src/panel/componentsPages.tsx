@@ -6,6 +6,7 @@ import {
   type ComponentReport,
 } from '../lib/db.js'
 import { BackupsTable } from './backupPages.js'
+import { ServerBackupBox } from './serverBackupView.js'
 import { clientHref, ClientHeader, clientLabel, syncHref } from './clientHeader.js'
 import { groupByOwner, ownerHref } from './clientsPages.js'
 import {
@@ -20,6 +21,7 @@ import { compareVersions } from '../lib/version.js'
 import { config } from '../lib/config.js'
 import { Layout, formatDate, formatSize } from './layout.js'
 import { HealthState, SyncHealthBox } from './syncHealthView.js'
+import { backupSetupProblem, runServerBackup, serverBackupRunning, serverBackupStatus } from '../lib/serverBackup.js'
 import { healthLevel, needsAttention, readMongoHeartbeat } from '../lib/syncHealth.js'
 import { Ago, Avatar, Banner, FilterBar, Help, PageHead, Stat, State, TabPanel, Tabs, formatInt, type Tone } from './ui.js'
 import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './helpers.js'
@@ -56,6 +58,18 @@ function ComponentStateText(props: { state: ComponentState | undefined }) {
   if (!props.state) return <span class="muted">sin reporte</span>
   return <State tone={STATE_TONE[props.state]}>{STATE_LABEL[props.state]}</State>
 }
+
+/** «Respaldar ahora» del propio servidor: sigue en segundo plano (la primera vez sube también los archivos). */
+componentsPages.post('/server-backup', async (c) => {
+  const back = (kind: 'ok' | 'error', message: string) => c.redirect(`/panel/components?${kind}=${encodeURIComponent(message)}#respaldos`)
+  const setup = backupSetupProblem()
+  if (setup) return back('error', setup)
+  if (serverBackupRunning()) return back('error', 'Ya hay una copia en curso')
+  const force = (await c.req.parseBody()).force === '1'
+  await audit(c.get('username'), 'server.backup.request', force ? 'Reemplazando las copias anteriores' : '')
+  void runServerBackup(force)
+  return back('ok', 'Copia del servidor en marcha. Recargue la página en un par de minutos.')
+})
 
 // ---------- Resumen: paquetes y clientes ----------
 componentsPages.get('/', async (c) => {
@@ -166,7 +180,12 @@ componentsPages.get('/', async (c) => {
 
       </TabPanel>
 
-      <TabPanel id="respaldos"><BackupsTable list={list} /></TabPanel>
+      <TabPanel id="respaldos">
+        <h2>Este servidor</h2>
+        <ServerBackupBox state={await serverBackupStatus()} />
+        <h2>Negocios</h2>
+        <BackupsTable list={list} />
+      </TabPanel>
 
       <TabPanel id="paquetes">
       <h2>Paquetes de UPK Sync</h2>

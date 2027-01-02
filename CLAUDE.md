@@ -319,3 +319,17 @@ UPK Sync 1.10.0+ (`backup.js`) hace una copia completa de MariaDB y la sube **di
 - Seguro: una base que baja a menos de la mitad no reemplaza la anterior (`shrunk`); «Respaldar ahora» sí la acepta.
 - Fallos en `componentReports` (`component: backup`, solo cuando cambian). `backupState().attention` sale en Inicio.
 - Sin cifrar por decisión del dueño (2026-12-31). `presign` verificado con el ejemplo oficial de AWS.
+
+## Respaldo del propio servidor (`src/lib/serverBackup.ts`, `src/lib/backupCrypto.ts`, `scripts/restoreServer.ts`, `src/panel/serverBackupView.tsx`)
+Cada madrugada, a `_server/day-<0..6>.ndjson.gz.enc` del mismo bucket + `_server/files/<ruta>` (jar, Launcher y paquetes en uso, una vez) +
+`_server/manifest.enc` (qué copias hay y `serverId` de su dueño). Lleva `upk_server` entera y, de cada negocio, todo menos
+`CLIENT_SKIP` (lo que UPK Sync vuelve a copiar): **si UPK Sync copia una colección nueva, agregarla ahí**; una nueva de UPK Web entra sola.
+- **Cifrado** (AES-256-GCM en flujo; copia y lista, no los archivos) con `BACKUP_ENCRYPTION_KEY` (64 hex, propia, no `SESSION_SECRET`): lleva
+  las claves de todas las bases. «Sin cifrar» vale solo para los respaldos de los negocios. Sin clave válida no se sube nada (aviso en Inicio,
+  el servidor arranca igual). Con otra clave no se toca ninguna copia, tampoco con `force` (`locked`). Los temporales van cifrados con una
+  clave que solo existe en memoria. Restaurar comprueba el archivo entero antes de escribir.
+- Cada documento va como BSON en Base64: el EJSON cambiaba los que traen campos con `$` (visto en pruebas).
+- Seguros: base sin clientes, `serverId` distinto o menos de la mitad de los clientes → no reemplaza nada (`guarded`, se acepta en el panel).
+- Estado en `settings._id=serverBackup`; `settings` se copia al final para que el `serverId` aparezca solo con todo lo demás restaurado.
+- `npm run restore -- list|server|clients` (README › Si se pierde el VPS): solo escribe en bases vacías; `clients` crea los usuarios de Mongo
+  desde la URI guardada, cambia la dirección (`--host`) y pide «Reconstruir copia».

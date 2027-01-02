@@ -28,6 +28,18 @@ function backupStorage(): S3Target | null {
   return { endpoint: env('ENDPOINT').replace(/\/+$/, '') || `https://${account}.r2.cloudflarestorage.com`, bucket, accessKeyId, secretAccessKey, region: 'auto' }
 }
 
+/**
+ * Clave del respaldo de este servidor (lib/backupCrypto.ts): 64 caracteres hexadecimales. Propia, y no SESSION_SECRET: si esa
+ * cambiara, las copias viejas quedarían ilegibles. Mal escrita no detiene el servidor: no se respalda y el panel lo avisa.
+ */
+function backupKey(): { key: Buffer | null; problem: string | null } {
+  const value = process.env.BACKUP_ENCRYPTION_KEY?.trim() ?? ''
+  if (!value) return { key: null, problem: 'Falta la variable BACKUP_ENCRYPTION_KEY' }
+  if (!/^[0-9a-f]{64}$/i.test(value)) return { key: null, problem: 'BACKUP_ENCRYPTION_KEY no es válida: deben ser 64 caracteres hexadecimales (0-9, a-f)' }
+  if (new Set(value.toLowerCase()).size < 8) return { key: null, problem: 'BACKUP_ENCRYPTION_KEY no es aleatoria: genérela como indica el README' }
+  return { key: Buffer.from(value, 'hex'), problem: null }
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 3000),
   mongoUrl: required('MONGO_URL'),
@@ -74,6 +86,7 @@ export const config = {
    */
   mongoPublicHost: process.env.MONGO_PUBLIC_HOST?.trim() || null,
   backupStorage: backupStorage(),
+  backupEncryption: backupKey(),
   /**
    * Notificaciones push de UPK Web (lib/pushNotifications.ts). Sin las dos claves VAPID no se envía nada.
    * La pública es la misma NEXT_PUBLIC_VAPID_PUBLIC_KEY de UPK Web.

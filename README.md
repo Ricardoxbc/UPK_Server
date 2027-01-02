@@ -103,7 +103,7 @@ Panel: http://127.0.0.1:3000/panel · Salud: `/health`
 8. Panel → **Tokens** → crear un token de publicación para la PC de desarrollo.
 
 EasyPanel muestra las variables de entorno en el log de construcción (`--build-arg`): no comparta
-ese log. Respaldos: `mongodump --db upk_server` + copia del volumen `/data`.
+ese log. El servidor se respalda solo cada día: ver *Si se pierde el VPS*.
 
 ## Cómo decide qué ofrecer
 
@@ -154,8 +154,54 @@ Configurar una sola vez:
 2. R2 → *Manage API tokens* → *Create API token*: permiso **Object Read & Write**, solo para ese bucket.
 3. EasyPanel → variables `BACKUP_R2_ACCOUNT_ID`, `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY` y `BACKUP_R2_BUCKET`.
 
-Las copias **no están cifradas** por UPK: quien entre al panel o a esa cuenta de Cloudflare puede leerlas. Para restaurar, ver la
+Las copias **de los negocios no están cifradas** por UPK: quien entre al panel o a esa cuenta de Cloudflare puede leerlas. Para restaurar, ver la
 ayuda de la pestaña: siempre en una base nueva, y comprobarla antes de reemplazar la actual.
+
+## Si se pierde el VPS
+
+Con las variables `BACKUP_R2_*` y `BACKUP_ENCRYPTION_KEY`, el servidor se copia solo cada madrugada (desde las 3:00 de `TIMEZONE`) al mismo bucket, en
+`_server/`: 7 copias, una por día de la semana. Se ve en *Sincronización › Respaldos › Este servidor* y avisa en Inicio si falla.
+
+| Incluye | No incluye (guárdelo aparte) |
+|---|---|
+| La base de UPK Server completa | **Las variables de entorno** de EasyPanel, sobre todo `BACKUP_ENCRYPTION_KEY`: copia actual en un gestor de claves |
+| De cada negocio: productos, catálogo, pedidos, ajustes de la web y todo lo que UPK Sync no copia | La clave privada de firma y las claves de Cloudflare |
+| Los app.jar publicados, el Launcher actual y los paquetes de Sync en uso | n8n y cualquier otra base del mismo Mongo |
+
+Ventas, clientes, deudas, ingresos y usuarios no van: cada equipo los vuelve a enviar desde su MariaDB.
+
+**Clave del respaldo.** La copia lleva las claves de las bases de todos los negocios, así que va cifrada (AES-256-GCM), igual que la
+lista de copias; los jar no, porque son los mismos que se entregan. Sin una clave válida no se sube nada y el panel lo avisa. Para
+generarla (64 caracteres hexadecimales):
+```sh
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+- Guárdela **fuera del VPS y de la cuenta de Cloudflare** (gestor de claves o papel): si se pierde, las copias no sirven.
+- No la cambie: con otra, el servidor no puede leer las copias que hay y deja de respaldar, sin tocarlas. Para empezar de cero con una
+  clave nueva, borre a mano `_server/manifest.enc` en R2; las copias anteriores dejan de estar en la lista y se reemplazan en una semana.
+- Un archivo cortado, alterado o cifrado con otra clave se rechaza al restaurar, antes de escribir nada.
+
+Los respaldos diarios de los negocios son aparte y siguen sin cifrar (ver arriba).
+
+**Levantarlo en otro servidor:**
+1. VPS nuevo con EasyPanel: MongoDB con TLS y puerto público, y este servicio con su volumen `/data` y **las mismas variables**
+   (cambian `MONGO_URL`, `BASE_URL` y `MONGO_PUBLIC_HOST` si cambió la dirección). `SESSION_SECRET`, `PUBLIC_KEY_B64` y `BACKUP_ENCRYPTION_KEY`, las de antes.
+2. Consola del servicio:
+   ```sh
+   npm run restore -- list            # qué copias hay
+   npm run restore -- server          # base y archivos (--copy day-3 para otra)
+   ```
+   Reinicie el servicio y entre con su usuario y clave de siempre.
+3. Bases de los negocios. Crea cada usuario con su misma clave, restaura sus datos, cambia la dirección guardada y pide a cada
+   equipo que reconstruya su copia. Con un espacio delante, la clave no queda en el historial:
+   ```sh
+    MONGO_ADMIN_URL='mongodb://root:CLAVE@host-interno:27017/?authSource=admin' npm run restore -- clients --host mongo.nuevo.com:3030
+   ```
+4. Vercel → `UPK_SERVER_URL`, y la dirección de los pedidos del catálogo en Cloudflare Pages, si cambió la del servidor.
+
+Nunca escribe sobre una base con datos, y se puede repetir. Un servidor recién instalado no puede pisar las copias del anterior: con
+la base vacía no respalda, y si las copias son de otro servidor pide aceptarlo en el panel. Los Launcher instalados buscan la
+dirección de siempre: mientras no sea un dominio propio, hay que cambiarla en cada equipo (`update.api.url`).
 
 ## Diagnóstico
 
