@@ -1,5 +1,5 @@
 import { ObjectId } from 'mongodb'
-import { audit, runnerSettings, versions, type AppVersion } from './db.js'
+import { audit, clients, runnerSettings, versions, type AppVersion, type Client } from './db.js'
 import { jarManifest, parseWebCommandsProtocol, ValidationError } from './releases.js'
 import { absolutePath } from './storage.js'
 import { compareVersions } from './version.js'
@@ -9,6 +9,9 @@ import { compareVersions } from './version.js'
  * personalizadas), el Launcher ejecuta sin ventanas el app.jar de una versión general que sí lo trae.
  * Esa versión se elige a mano en el panel (Sincronización); el Launcher decide si hace falta según el
  * manifest de la app instalada en el cliente.
+ *
+ * Además de la general, se puede fijar otra a clientes concretos (`clients.webRunnerVersionId`): una versión nueva se prueba en
+ * uno, luego en varios y al final pasa a ser la general, sin que un error les llegue a todos a la vez.
  */
 
 /**
@@ -86,7 +89,38 @@ export async function currentRunner(): Promise<AppVersion | null> {
   return v && (await versionProtocol(v)) !== null ? v : null
 }
 
-/** Elige la versión (null = ninguna). Solo acepta una de runnerCandidates. */
+/** Versión que le toca a cada cliente: la fijada, si sigue siendo válida, o la general. */
+export async function runnersFor(list: Pick<Client, 'clientId' | 'webRunnerVersionId'>[]): Promise<Map<string, AppVersion | null>> {
+  const general = await currentRunner()
+  const ids = [...new Set(list.flatMap((c) => (c.webRunnerVersionId ? [c.webRunnerVersionId.toHexString()] : [])))]
+  const pinned = new Map<string, AppVersion>()
+  if (ids.length > 0) {
+    for (const v of await versions().find({ _id: { $in: ids.map((id) => new ObjectId(id)) }, state: { $ne: 'retired' } }).toArray()) {
+      if ((await versionProtocol(v)) !== null) pinned.set(v._id!.toHexString(), v)
+    }
+  }
+  return new Map(list.map((c) => [c.clientId, (c.webRunnerVersionId && pinned.get(c.webRunnerVersionId.toHexString())) || general]))
+}
+
+export const runnerFor = async (client: Client) => (await runnersFor([client])).get(client.clientId) ?? null
+
+/** Fija una versión a clientes concretos; null = vuelven a la general. */
+export async function setClientRunner(clientIds: string[], versionId: ObjectId | null, username: string): Promise<AppVersion | null> {
+  if (clientIds.length === 0) throw new ValidationError('Marque al menos un cliente')
+  const known = new Set((await clients().find({ clientId: { $in: clientIds } }, { projection: { clientId: 1 } }).toArray()).map((c) => c.clientId))
+  const unknown = clientIds.filter((id) => !known.has(id))
+  if (unknown.length > 0) throw new ValidationError(`Cliente no registrado: ${unknown.join(', ')}`)
+  const chosen = versionId ? (await runnerCandidates()).find((v) => v._id!.equals(versionId)) ?? null : null
+  if (versionId && !chosen) throw new ValidationError('Esa versión no existe, está retirada o no trae el procesador de órdenes web')
+  await clients().updateMany({ clientId: { $in: clientIds } }, { $set: { webRunnerVersionId: chosen?._id ?? null } })
+  await audit(username, 'webCommands.runner.clients', `${clientIds.join(', ')}: ${chosen ? chosen.number : 'la general'}`)
+  return chosen
+}
+
+/**
+ * Elige la versión general (null = ninguna). Solo acepta una de runnerCandidates. Quien ya la tenía fijada pasa a seguir la
+ * general: si no, se quedaría atrás en el siguiente cambio.
+ */
 export async function setRunner(versionId: ObjectId | null, username: string): Promise<AppVersion | null> {
   let chosen: AppVersion | null = null
   if (versionId) {
@@ -98,6 +132,7 @@ export async function setRunner(versionId: ObjectId | null, username: string): P
     { $set: { versionId: chosen?._id ?? null, updatedAt: new Date(), updatedBy: username } },
     { upsert: true },
   )
+  if (chosen) await clients().updateMany({ webRunnerVersionId: chosen._id }, { $set: { webRunnerVersionId: null } })
   await audit(username, 'webCommands.runner', chosen ? `${chosen.number} (${chosen._id!.toHexString()})` : 'ninguna')
   return chosen
 }

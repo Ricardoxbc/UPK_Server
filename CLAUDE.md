@@ -238,6 +238,9 @@ versión general con `comandosweb.HeadlessRunner` en el pm2 de UPK Sync (ver `We
 - La versión se **elige a mano** en *Sincronización* (`settings._id=webCommandsRunner`, `versionId`): nunca la más reciente
   sola (`isGlobal` no decide entregas). Solo valen versiones no retiradas cuyo manifest trae `UPK-Web-Commands`
   (`versions.webCommandsProtocol`, se guarda al subir; en las anteriores se lee del jar la primera vez y se guarda, también null).
+- **Por cliente**: `clients.webRunnerVersionId` fija otra a clientes concretos (`runnerFor`/`runnersFor`; si se retira o elimina, la general).
+  Versión nueva: test_dev4 → uno o dos negocios → general, **nunca directo a general**. `setRunner` suelta a quien ya la tenía fijada.
+  El respaldo del servidor incluye los jar en uso aunque sean borradores (`runnersInUse`).
 - `/components` → `webCommands.disabledCommands` (`clients.webDisabledCommands`, editable en la página del cliente en
   Sincronización; formato `Entidad` o `Entidad:tipo`) y `webCommands.runner` {version, downloadUrl, sha256, signature, size}
   solo con las órdenes web activas. La URL de descarga no entra en `revision`.

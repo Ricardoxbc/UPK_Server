@@ -9,7 +9,7 @@ import { field, looksLikeJar, storeComponentFile, type JarUpload } from './stora
 import { verifySignature } from './signature.js'
 import { ValidationError } from './releases.js'
 import { isValidVersion, maxVersion } from './version.js'
-import { currentRunner } from './webCommands.js'
+import { runnerFor } from './webCommands.js'
 
 /**
  * Registra un paquete de componente subido (por el panel o por `Firmador publicar-componente`).
@@ -234,7 +234,7 @@ export async function computeComponents(
   runnerUrl?: (v: AppVersion) => string,
 ): Promise<ComponentsResponse> {
   const settings = syncSettings(client)
-  const webCommands = webCommandsFor(client, settings, runnerUrl ? await currentRunner() : null, runnerUrl)
+  const webCommands = webCommandsFor(client, settings, runnerUrl ? await runnerFor(client) : null, runnerUrl)
   const mode: SyncMode = client.active ? syncMode(settings) : 'uninstalled'
   const done = (syncService: ComponentsResponse['syncService']): ComponentsResponse => {
     // Las URL de descarga no entran en la huella (llevan parámetros que no son parte del estado)

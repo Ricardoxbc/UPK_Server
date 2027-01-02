@@ -23,7 +23,7 @@ import { DamagedError, decrypt, WrongKeyError } from '../src/lib/backupCrypto.js
 import { config } from '../src/lib/config.js'
 import { clients, componentPackages, connect, disconnect, getDb, launcherReleases, versions } from '../src/lib/db.js'
 import { presign } from '../src/lib/s3.js'
-import { backupSetupProblem, clientDatabase, fileKey, readManifest, type BackupLine, type ServerCopy } from '../src/lib/serverBackup.js'
+import { backupSetupProblem, clientDatabase, fileKey, readManifest, runnersInUse, type BackupLine, type ServerCopy } from '../src/lib/serverBackup.js'
 import { absolutePath, fileStatus } from '../src/lib/storage.js'
 
 const [command, ...args] = process.argv.slice(2)
@@ -148,6 +148,7 @@ async function restoreServer(copies: ServerCopy[]): Promise<void> {
 async function restoreFiles(): Promise<void> {
   const files = [
     ...await versions().find({ state: 'published' }).toArray(),
+    ...(await runnersInUse(await clients().find().toArray())).filter((v) => v.state !== 'published'),
     ...await componentPackages().find().toArray(),
     ...await launcherReleases().find({ state: 'current' }).toArray(),
   ]

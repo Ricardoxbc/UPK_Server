@@ -10,11 +10,12 @@ import { createGzip } from 'node:zlib'
 import { BSON, type Db, type Document } from 'mongodb'
 import { collect, DamagedError, decrypt, encrypt, WrongKeyError } from './backupCrypto.js'
 import { config } from './config.js'
-import { clients, componentPackages, getDb, launcherReleases, versions, type Client } from './db.js'
+import { clients, componentPackages, getDb, launcherReleases, versions, type AppVersion, type Client } from './db.js'
 import { withClientDb } from './pushNotifications.js'
 import { presign } from './s3.js'
 import { absolutePath } from './storage.js'
 import { compareVersions } from './version.js'
+import { runnersFor } from './webCommands.js'
 
 /**
  * Respaldo diario del propio servidor en el bucket privado de R2, para poder levantarlo en otro VPS
@@ -204,14 +205,19 @@ function errorText(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)).replace(/mongodb(\+srv)?:\/\/\S+/g, 'mongodb://…').slice(0, 300)
 }
 
+/** Versiones del segundo plano en uso: pueden ser borradores, que no están entre las publicadas. */
+export async function runnersInUse(list: Client[]): Promise<AppVersion[]> {
+  return [...new Map([...(await runnersFor(list)).values()].flatMap((v) => (v ? [[v._id!.toHexString(), v] as const] : []))).values()]
+}
+
 /** Archivos que los clientes pueden descargar hoy. */
 async function neededFiles(list: Client[]): Promise<{ path: string; size: number; sha256: string }[]> {
   const pinned = new Set(list.map((c) => String(c.syncService?.packageId ?? '')))
   const packages = (await componentPackages().find().toArray()).sort((a, b) => compareVersions(b.number, a.number))
-  const [published, launchers] = await Promise.all([
-    versions().find({ state: 'published' }).toArray(), launcherReleases().find({ state: 'current' }).toArray(),
+  const [published, runners, launchers] = await Promise.all([
+    versions().find({ state: 'published' }).toArray(), runnersInUse(list), launcherReleases().find({ state: 'current' }).toArray(),
   ])
-  return [...published, ...packages.filter((p, i) => i === 0 || pinned.has(String(p._id))), ...launchers]
+  return [...published, ...runners.filter((v) => v.state !== 'published'), ...packages.filter((p, i) => i === 0 || pinned.has(String(p._id))), ...launchers]
     .flatMap((f) => (f.path ? [{ path: f.path, size: f.size, sha256: f.sha256 }] : []))
 }
 

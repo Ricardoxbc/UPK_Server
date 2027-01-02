@@ -83,6 +83,11 @@ export interface Client {
    * el segundo plano solo corre si su app no trae procesador).
    */
   webCommandsProcessor?: 'background' | 'app'
+  /**
+   * Versión del segundo plano fijada para este cliente (lib/webCommands.ts). undefined/null = la general elegida en
+   * Sincronización › Órdenes web; también si la fijada se retira o se elimina.
+   */
+  webRunnerVersionId?: ObjectId | null
   /** Último estado reportado del procesador de órdenes web en segundo plano (si la app no lo trae). */
   webCommandsStatus?: ComponentStatus | null
   /** Último ciclo de notificaciones push de este negocio (lib/pushNotifications.ts). */

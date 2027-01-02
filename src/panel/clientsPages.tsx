@@ -7,7 +7,7 @@ import { clientVersionKinds, type ClientVersionKind } from '../lib/releases.js'
 import { compareVersions, isValidClientId } from '../lib/version.js'
 import { aiMonthly, currentMonth } from '../lib/ai.js'
 import { currentLauncher } from '../lib/launcher.js'
-import { currentRunner } from '../lib/webCommands.js'
+import { runnersFor } from '../lib/webCommands.js'
 import { SYNC_MODE_LABEL, syncMode, syncSettings } from '../lib/components.js'
 import { HEALTH_LABEL, healthLevel, needsAttention } from '../lib/syncHealth.js'
 import { ClientHeader, aiHref, catalogHref, clientHref, clientLabel, machinesHref, syncHref, webDevicesHref } from './clientHeader.js'
@@ -41,7 +41,7 @@ export interface ClientStats {
   /** Equipos vistos en los últimos 30 días; más de un equipo servidor = posible copia. */
   machines: Map<string, { total: number; servers: number; launchers: string[] }>
   /** Versión que debería tener cada componente (null = ninguna subida o elegida). Sync: por id de paquete. */
-  wanted: { syncLatest: string | null; syncById: Map<string, string>; webCommands: string | null; launcher: string | null }
+  wanted: { syncLatest: string | null; syncById: Map<string, string>; webCommands: Map<string, string | null>; launcher: string | null }
 }
 
 export async function loadClientStats(list: Client[]): Promise<ClientStats> {
@@ -67,8 +67,8 @@ export async function loadClientStats(list: Client[]): Promise<ClientStats> {
     st.launchers.push(m.launcherVersion ?? '')
     machines.set(m.clientId, st)
   }
-  const [packages, runner, launcher] = await Promise.all([
-    componentPackages().find({ component: 'syncService' }, { projection: { number: 1 } }).toArray(), currentRunner(), currentLauncher(),
+  const [packages, runners, launcher] = await Promise.all([
+    componentPackages().find({ component: 'syncService' }, { projection: { number: 1 } }).toArray(), runnersFor(list), currentLauncher(),
   ])
   packages.sort((a, b) => compareVersions(b.number, a.number))
   return {
@@ -76,7 +76,7 @@ export async function loadClientStats(list: Client[]): Promise<ClientStats> {
     wanted: {
       syncLatest: packages[0]?.number ?? null,
       syncById: new Map(packages.map((p) => [String(p._id), p.number])),
-      webCommands: runner?.number ?? null,
+      webCommands: new Map([...runners].map(([id, v]) => [id, v?.number ?? null])),
       launcher: launcher?.number ?? null,
     },
   }
@@ -158,7 +158,7 @@ function Components({ list, stats }: { list: Client[]; stats: ClientStats }) {
     }
     const web = cl.webCommandsStatus
     if (web?.version && web.state !== 'uninstalled') {
-      parts.web.push({ version: web.version, wanted: stats.wanted.webCommands, failed: web.state === 'failed' })
+      parts.web.push({ version: web.version, wanted: stats.wanted.webCommands.get(cl.clientId) ?? null, failed: web.state === 'failed' })
     }
     for (const v of stats.machines.get(cl.clientId)?.launchers ?? []) parts.launcher.push({ version: v, wanted: stats.wanted.launcher })
   }

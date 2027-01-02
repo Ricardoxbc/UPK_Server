@@ -11,7 +11,7 @@ import {
   type Client, type ComponentState, type IdentifyResult, type ReportedComponent, type ReportResult,
 } from '../lib/db.js'
 import { checkClientKey, computeComponents, isValidClientKey, syncSettings, webCommandsFor } from '../lib/components.js'
-import { currentRunner } from '../lib/webCommands.js'
+import { runnerFor } from '../lib/webCommands.js'
 import { backupOrder, finishBackup, recordFailure, startBackup } from '../lib/backups.js'
 import { healthProblem, parseHealth } from '../lib/syncHealth.js'
 import { allowReport, isGuessing, recordUnknownClient } from '../lib/clientGuard.js'
@@ -429,14 +429,14 @@ publicRoutes.get('/components/downloads/:packageId', async (c) => {
 
 /**
  * Descarga del app.jar general para el procesador de órdenes web en segundo plano: solo para el Launcher
- * vinculado de un cliente con las órdenes web activas, y solo la versión elegida hoy en el panel.
+ * vinculado de un cliente con las órdenes web activas, y solo la versión que le toca hoy (la fijada para él o la general).
  */
 publicRoutes.get('/components/runner/:versionId', async (c) => {
   const clientId = text(c.req.query('clientId'), 60)
   const auth = await authorizeComponents(c, clientId, '')
   if ('error' in auth) return auth.error
   const id = parseObjectId(c.req.param('versionId'))
-  const runner = id && webCommandsFor(auth.client, syncSettings(auth.client)).enabled ? await currentRunner() : null
+  const runner = id && webCommandsFor(auth.client, syncSettings(auth.client)).enabled ? await runnerFor(auth.client) : null
   if (!runner || !runner._id!.equals(id!)) return c.json({ error: 'Versión no disponible para este cliente' }, 404)
   return sendFile(c, absolutePath(runner.path), runner.size, `la versión ${runner.number}`,
     'application/java-archive', `app-${runner.number}.jar`)

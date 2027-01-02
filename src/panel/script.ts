@@ -195,6 +195,19 @@ document.querySelectorAll('form[data-confirm-assign]').forEach(function (form) {
     if (!confirm('Se reemplazará la configuración de IA de ' + ids.length + ' cliente(s):\n\n' + ids.join(', ') + '\n\n¿Continuar?')) e.preventDefault();
   });
 });
+document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+  form.addEventListener('submit', function (e) { if (!confirm(form.dataset.confirm)) e.preventDefault(); });
+});
+// Versión del segundo plano por cliente: confirmar con la lista exacta
+document.querySelectorAll('form[data-confirm-runner]').forEach(function (form) {
+  form.addEventListener('submit', function (e) {
+    var ids = [];
+    form.querySelectorAll('input[name=clientIds]:checked').forEach(function (b) { ids.push(b.value); });
+    if (!ids.length) { alert('Marque al menos un cliente.'); e.preventDefault(); return; }
+    var select = form.querySelector('select[name=versionId]');
+    if (!confirm('Segundo plano: ' + select.options[select.selectedIndex].text + '\n\nSOLO para ' + ids.length + ' cliente(s):\n' + ids.join(', ') + '\n\n¿Continuar?')) e.preventDefault();
+  });
+});
 // Dominio propio: confirmar con la lista exacta de quién cambia
 document.querySelectorAll('form[data-confirm-address]').forEach(function (form) {
   form.addEventListener('submit', function (e) {

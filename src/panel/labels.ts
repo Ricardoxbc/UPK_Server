@@ -66,6 +66,7 @@ export const AUDIT_LABEL: Record<string, string> = {
   'component.webhook.test': 'Probó un webhook',
   'webCommands.disabled': 'Cambió las órdenes web de un cliente',
   'webCommands.runner': 'Eligió la versión de las órdenes web',
+  'webCommands.runner.clients': 'Fijó la versión de las órdenes web a clientes',
   'ai.settings': 'Cambió los ajustes de IA',
   'ai.assign': 'Asignó IA a varios clientes',
   'ai.client': 'Configuró la IA de un cliente',

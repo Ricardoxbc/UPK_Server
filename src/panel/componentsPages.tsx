@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { ObjectId } from 'mongodb'
 import {
-  audit, clients, componentPackages, componentReports, owners, SYNC_ENV_KEYS, type Client, type ComponentState,
+  audit, clients, componentPackages, componentReports, owners, SYNC_ENV_KEYS, type AppVersion, type Client, type ComponentState,
   type ComponentReport,
 } from '../lib/db.js'
 import { BackupsTable } from './backupPages.js'
@@ -11,11 +11,11 @@ import { clientHref, ClientHeader, clientLabel, syncHref } from './clientHeader.
 import { groupByOwner, ownerHref } from './clientsPages.js'
 import {
   SERVICE_POLL_SECONDS, cleanSyncEnv, registerComponentPackage, SYNC_MODE_LABEL, SYNC_MODES, syncMode, syncSettings, targetPackage,
-  type SyncMode,
+  webCommandsFor, type SyncMode,
 } from '../lib/components.js'
 import type { SyncServiceSettings } from '../lib/db.js'
 import { ValidationError } from '../lib/releases.js'
-import { cleanDisabledCommands, currentRunner, runnerCandidates, setRunner, WEB_COMMAND_TYPES } from '../lib/webCommands.js'
+import { cleanDisabledCommands, currentRunner, runnerCandidates, runnerFor, runnersFor, setClientRunner, setRunner, WEB_COMMAND_TYPES } from '../lib/webCommands.js'
 import { MAX_JAR_BYTES, deleteVersionFile, fileStatus, receiveMultipart, UploadError } from '../lib/storage.js'
 import { compareVersions } from '../lib/version.js'
 import { config } from '../lib/config.js'
@@ -30,6 +30,9 @@ import { errorMessage, query, redirectWith, toObjectId, type PanelEnv } from './
  * Servicio de sincronización (UPK Sync): paquetes subidos y, por cliente, si debe estar instalado,
  * con qué configuración y qué reportó su Launcher. Lo aplica solo el Launcher en modo servidor.
  */
+const runnerLabel = (v: AppVersion) =>
+  `${v.number}${v.isGlobal ? ' · global' : ''} · protocolo ${v.webCommandsProtocol}${v.state === 'draft' ? ' · borrador' : ''}`
+
 export const componentsPages = new Hono<PanelEnv>()
 
 const COMPONENT_LABEL: Record<ComponentReport['component'], string> = {
@@ -81,6 +84,10 @@ componentsPages.get('/', async (c) => {
   const packageNumber = new Map(packages.map((p) => [String(p._id), p.number]))
   const runner = await currentRunner()
   const candidates = await runnerCandidates()
+  const runners = await runnersFor(list)
+  const withWeb = list.filter((cl) => webCommandsFor(cl, syncSettings(cl)).enabled)
+  const isPinned = (cl: Client) => !!cl.webRunnerVersionId && !!runners.get(cl.clientId)?._id!.equals(cl.webRunnerVersionId)
+  const followers = withWeb.filter((cl) => !isPinned(cl)).map((cl) => cl.clientId)
   const levels = new Map(list.map((cl) => [cl.clientId, healthLevel(syncSettings(cl)).level]))
   const flags = (cl: Client): string[] => {
     const s = syncSettings(cl)
@@ -156,27 +163,66 @@ componentsPages.get('/', async (c) => {
 
       <TabPanel id="ordenes">
       <h2>Órdenes de UPK Web en segundo plano</h2>
-      <p class="muted">Para clientes cuya app <b>no trae</b> el procesador de órdenes web (versiones viejas o personalizadas):
-        el Launcher del equipo servidor ejecuta, sin ventanas y en el PM2 de UPK Sync, el app.jar de la versión general elegida
-        aquí. No reemplaza la app del cliente. Solo corre con <b>Acceso web</b> y la sincronización activos; si la app del
-        cliente ya trae el procesador (manifest <code>UPK-Web-Commands</code>), el Launcher no lo usa.</p>
+      <p class="muted">El Launcher del equipo servidor ejecuta, sin ventanas y en el PM2 de UPK Sync, el app.jar elegido aquí para
+        aplicar lo que se hace en UPK Web. No reemplaza la app del cliente. Solo corre con <b>Acceso web</b> y la sincronización
+        activos; un cliente marcado con <i>Usar el procesador de su app</i> no lo usa si su app lo trae.</p>
       <form class="grid box" method="post" action="/panel/components/web-runner"
-        onsubmit="return confirm('Los Launcher de todos los clientes con órdenes web cuya app no trae el procesador descargarán y ejecutarán esta versión en segundo plano. ¿Continuar?')">
+        data-confirm={`Cambia la versión general del segundo plano para ${followers.length} cliente(s):\n\n${followers.join(', ') || 'ninguno'}\n\nLes llega a todos en ~1 minuto. ¿Continuar?`}>
         <label>Versión general</label>
         <div>
           <select name="versionId">
             <option value="" selected={!runner}>Ninguna (no se ejecuta en segundo plano)</option>
             {candidates.map((v) => (
-              <option value={String(v._id)} selected={!!runner && runner._id!.equals(v._id!)}>
-                {v.number}{v.isGlobal ? ' · global' : ''} · protocolo {v.webCommandsProtocol}{v.state === 'draft' ? ' · borrador' : ''}
-              </option>
+              <option value={String(v._id)} selected={!!runner && runner._id!.equals(v._id!)}>{runnerLabel(v)}</option>
             ))}
           </select>
-          <div class="muted">Solo aparecen las versiones cuyo jar trae el procesador. Elegir otra actualiza el procesador de
-            todos esos clientes (no su app). {candidates.length === 0 && 'Ninguna versión subida trae el procesador todavía.'}</div>
+          <div class="muted">Solo aparecen las versiones cuyo jar trae el procesador. La reciben los
+            clientes sin otra fijada abajo (cambia su procesador, no su app). {candidates.length === 0 && 'Ninguna versión subida trae el procesador todavía.'}</div>
         </div>
         <span></span><div><button class="primary">Guardar</button></div>
       </form>
+
+      <h2>Versión por cliente</h2>
+      <p class="muted">Pruebe aquí una versión nueva en uno o pocos clientes antes de ponerla como general.</p>
+      <form method="post" action="/panel/components/web-runner/clients" data-confirm-runner>
+        <table class="stack">
+          <thead><tr><th>Cliente</th><th>Le toca</th><th>En su equipo</th></tr></thead>
+          <tbody>
+            {withWeb.length === 0 && <tr><td colspan={3} class="empty">Ningún cliente tiene las órdenes web activas.</td></tr>}
+            {withWeb.map((cl) => {
+              const wanted = runners.get(cl.clientId)
+              const st = cl.webCommandsStatus
+              return (
+                <tr>
+                  <td><label><input type="checkbox" name="clientIds" value={cl.clientId} /> <b>{cl.clientId}</b></label></td>
+                  <td>{wanted?.number ?? 'ninguna'} {isPinned(cl) ? <span class="tag current">fijada</span>
+                    : <span class="muted">general{cl.webRunnerVersionId ? ' (la fijada ya no está)' : ''}</span>}</td>
+                  <td>{!st ? <span class="muted">sin reporte</span>
+                    : st.state === 'uninstalled' ? <State tone="off">no lo usa</State>
+                      : st.state === 'failed' ? <State tone="err">{st.version} con error</State>
+                        : wanted && st.version !== wanted.number ? <State tone="warn">{st.version} → {wanted.number}</State>
+                          : <State tone="ok">{st.version}</State>}
+                    {st && <span class="sub"><Ago d={st.reportedAt} /></span>}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <div class="actions" style="margin-top:12px">
+          <label>A los marcados <select name="versionId" required>
+            <option value="">Elija…</option>
+            <option value="general">La general{runner ? ` (${runner.number})` : ''}</option>
+            {candidates.map((v) => <option value={String(v._id)}>{runnerLabel(v)}</option>)}
+          </select></label>
+          <button class="primary">Aplicar</button>
+        </div>
+      </form>
+      <Help>
+        <p>Para publicar sin riesgo: suba la versión, fíjela a su equipo de pruebas, después a uno o dos negocios y, cuando vaya bien, póngala
+          como general. Quien la tenía fijada vuelve solo a seguir la general.</p>
+        <p>Si falla en un cliente, fíjele la versión anterior: el Launcher también baja de versión. Una versión retirada o eliminada deja
+          de estar fijada y el cliente pasa a la general.</p>
+      </Help>
 
       </TabPanel>
 
@@ -241,18 +287,36 @@ componentsPages.post('/new', async (c) => {
   }
 })
 
+/** El formulario está en la pestaña «Órdenes web»: se vuelve a ella. */
+const backToRunner = (c: Context<PanelEnv>, kind: 'ok' | 'error', message: string) =>
+  c.redirect(`/panel/components?${kind}=${encodeURIComponent(message)}#ordenes`)
+
+componentsPages.post('/web-runner/clients', async (c) => {
+  const form = await c.req.parseBody({ all: true })
+  const raw = String(form.versionId ?? '')
+  const versionId = raw === 'general' ? null : toObjectId(raw)
+  if (raw !== 'general' && !versionId) return backToRunner(c, 'error', 'Elija una versión')
+  const ids = [...new Set([form.clientIds ?? []].flat().map(String))]
+  try {
+    const v = await setClientRunner(ids, versionId, c.get('username'))
+    return backToRunner(c, 'ok', `${ids.join(', ')}: ${v ? `versión ${v.number}` : 'la versión general'}. Se aplica en ~1 minuto si el servicio está en línea.`)
+  } catch (e) {
+    return backToRunner(c, 'error', errorMessage(e))
+  }
+})
+
 componentsPages.post('/web-runner', async (c) => {
   const form = await c.req.parseBody()
   const raw = String(form.versionId ?? '')
   const versionId = raw ? toObjectId(raw) : null
-  if (raw && !versionId) return redirectWith(c, '/panel/components', 'error', 'Versión no válida')
+  if (raw && !versionId) return backToRunner(c, 'error', 'Versión no válida')
   try {
     const v = await setRunner(versionId, c.get('username'))
-    return redirectWith(c, '/panel/components', 'ok', v
+    return backToRunner(c, 'ok', v
       ? `Versión ${v.number} elegida para las órdenes web en segundo plano. Se aplica en ~1 minuto en los equipos con el servicio en línea.`
       : 'Sin versión: los Launcher detendrán el procesador en segundo plano.')
   } catch (e) {
-    return redirectWith(c, '/panel/components', 'error', errorMessage(e))
+    return backToRunner(c, 'error', errorMessage(e))
   }
 })
 
@@ -280,6 +344,7 @@ componentsPages.get('/clients/:clientId', async (c) => {
   const packages = (await componentPackages().find({ component: 'syncService' }).toArray())
     .sort((a, b) => compareVersions(b.number, a.number))
   const target = await targetPackage(s)
+  const clientRunner = await runnerFor(cl)
   const history = await componentReports().find({ clientId }).sort({ createdAt: -1 }).limit(20).toArray()
   const base = `/panel/components/clients/${encodeURIComponent(clientId)}`
   const mode = syncMode(s)
@@ -443,7 +508,8 @@ componentsPages.get('/clients/:clientId', async (c) => {
           {' '}Procesador en segundo plano: {cl.webCommandsStatus
             ? <span><ComponentStateText state={cl.webCommandsStatus.state} /> {cl.webCommandsStatus.version}
                 <span class="muted"> · {formatDate(cl.webCommandsStatus.reportedAt)}</span></span>
-            : <span class="muted">sin reporte (aún no se aplicó{cl.webCommandsProcessor === 'app' ? ' o su app lo trae' : ''})</span>}</p>
+            : <span class="muted">sin reporte (aún no se aplicó{cl.webCommandsProcessor === 'app' ? ' o su app lo trae' : ''})</span>}.
+          {' '}Le toca la <b>{clientRunner?.number ?? 'ninguna'}</b>; se cambia en <a href="/panel/components#ordenes">Sincronización › Órdenes web</a>.</p>
         <form class="grid" method="post" action={`${base}/web-commands`}>
           <label>Órdenes desactivadas</label>
           <div>
